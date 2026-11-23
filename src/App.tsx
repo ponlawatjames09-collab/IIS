@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User } from 'firebase/auth';
-import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle, PackageCheck } from 'lucide-react';
+import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle, PackageCheck, Download } from 'lucide-react';
 import { initAuth, googleSignIn, handleSignOut, getAccessToken } from './firebase';
 import { ServiceJob, SystemSettings, CMStatusRecord } from './types';
 import { fetchMonthlyJobs, fetchYearlyJobs, appendJobToSheet, updateJobInSheet, generateNextJobNumber, MONTHS } from './sheetsService';
@@ -25,6 +25,7 @@ import EngineerAvailabilityView from './components/EngineerAvailabilityView';
 import ThailandHospitalMapView from './components/ThailandHospitalMapView';
 import ServiceReportDashboard from './components/ServiceReportDashboard';
 import IRRSView from './components/IRRSView';
+import SoftwareDownloadView from './components/SoftwareDownloadView';
 
 const logoUrl = '/logo.svg';
 
@@ -111,7 +112,7 @@ export default function App() {
   const [bridgeEndpointError, setBridgeEndpointError] = useState<string | null>(null);
 
   // App tab navigation state
-  type AppTab = 'dashboard' | 'service-report' | 'today-operations' | 'engineer-availability' | 'form' | 'tracker' | 'billing' | 'settings' | 'cm-status' | 'cm-oncall' | 'pm-schedule' | 'quotation-reader' | 'quotation-dashboard' | 'dispatch-calendar' | 'pm-service' | 'hospital-map' | 'irrs';
+  type AppTab = 'dashboard' | 'service-report' | 'today-operations' | 'engineer-availability' | 'form' | 'tracker' | 'billing' | 'settings' | 'cm-status' | 'cm-oncall' | 'pm-schedule' | 'quotation-reader' | 'quotation-dashboard' | 'dispatch-calendar' | 'pm-service' | 'hospital-map' | 'irrs' | 'software-download';
   const [initialIrrsScanId, setInitialIrrsScanId] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('irrsId');
@@ -154,6 +155,7 @@ export default function App() {
     'billing': 'Billing Summary',
     'quotation-reader': 'Quotation Reader',
     'quotation-dashboard': 'Quotation Dashboard',
+    'software-download': 'Software Download',
     'settings': 'System Connections',
   };
 
@@ -201,6 +203,7 @@ export default function App() {
         { id: 'billing', label: 'Billing Summary', icon: <DollarSign className="w-5 h-5" />, accentClass: 'text-emerald-600 bg-emerald-50' },
         { id: 'quotation-reader', label: 'อ่านใบเสนอราคา', icon: <FileText className="w-5 h-5" />, accentClass: 'text-indigo-600 bg-indigo-50' },
         { id: 'quotation-dashboard', label: 'สรุปใบเสนอราคา', icon: <TrendingUp className="w-5 h-5" />, accentClass: 'text-purple-600 bg-purple-50' },
+        { id: 'software-download', label: 'Software Download', icon: <Download className="w-5 h-5" />, accentClass: 'text-sky-600 bg-sky-50' },
         { id: 'settings', label: 'ตั้งค่าการเชื่อมต่อ', icon: <SettingsIcon className="w-5 h-5" />, accentClass: 'text-slate-700 bg-slate-100' },
       ],
     },
@@ -947,6 +950,18 @@ export default function App() {
               <span>Quotation Dashboard</span>
             </button>
 
+            <button
+              onClick={() => { setEditingJob(null); setEditingJobIndex(null); setActiveTab('software-download'); }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded text-xs font-semibold transition-all cursor-pointer ${
+                activeTab === 'software-download' 
+                  ? 'bg-sky-600 text-white shadow-sm font-bold' 
+                  : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+              }`}
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>Software Download</span>
+            </button>
+
             <div className="px-3 pb-2 pt-4 text-[10px] font-bold text-slate-500 uppercase tracking-wider">System</div>
               <button
                 onClick={() => { setEditingJob(null); setEditingJobIndex(null); setActiveTab('settings'); }}
@@ -1302,6 +1317,10 @@ export default function App() {
                 accessToken={effectiveToken}
               />
             )}
+
+          {activeTab === 'software-download' && (
+            <SoftwareDownloadView accessToken={effectiveToken} />
+          )}
 
 
             {activeTab === 'settings' && (

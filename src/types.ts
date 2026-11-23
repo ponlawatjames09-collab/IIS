@@ -42,6 +42,7 @@ export interface ServiceJob {
   sparePartDescription3?: string;
   sparePartRemark3?: string;
   billingStatus?: string;
+  invoiceNumber?: string; // Column AS: Invoice
   travelTimeStart?: string;
   travelTimeStop?: string;
   processTimeStart?: string;
@@ -133,3 +134,8 @@ export interface IRRSRecord {
   rowIndex?: number;
 }
 
+export interface SoftwareDownloadItem {
+  fileName: string;
+  downloadLink: string;
+  rowIndex: number;
+}

@@ -102,6 +102,7 @@ const getMonthString = (dateStr: string) => {
           'Job Type': job.jobType || '',
           'Warranty': job.warrantyStatus || '',
           'Call Date': job.callDate || '',
+          'Invoice': job.invoiceNumber || '',
           'Amount (Revenue)': job.revenue || 0
         });
       });
@@ -115,6 +116,7 @@ const getMonthString = (dateStr: string) => {
       { wch: 15 }, // Job Type
       { wch: 15 }, // Warranty
       { wch: 12 }, // Call Date
+      { wch: 18 }, // Invoice
       { wch: 15 }  // Amount
     ];
     worksheet['!cols'] = wscols;
@@ -252,6 +254,7 @@ const getMonthString = (dateStr: string) => {
                                     <th className="px-3 py-2 font-bold text-center">Type</th>
                                     <th className="px-3 py-2 font-bold text-center">Warranty</th>
                                     <th className="px-3 py-2 font-bold text-center">Date</th>
+                                    <th className="px-3 py-2 font-bold">Invoice</th>
                                     <th className="px-3 py-2 font-bold text-right">Amount</th>
                                   </tr>
                                 </thead>
@@ -277,6 +280,9 @@ const getMonthString = (dateStr: string) => {
                                       </td>
                                       <td className="px-3 py-2 text-center text-xs text-slate-500 font-mono">
                                         {job.callDate}
+                                      </td>
+                                      <td className="px-3 py-2 font-mono text-xs text-blue-700 font-semibold">
+                                        {job.invoiceNumber || '-'}
                                       </td>
                                       <td className="px-3 py-2 text-right font-mono text-xs font-bold text-slate-700">
                                         ฿{(job.revenue || 0).toLocaleString()}

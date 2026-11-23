@@ -55,7 +55,8 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
     sparePartSerial3: '',
     sparePartDescription3: '',
     sparePartRemark3: '',
-    billingStatus: '-- Select --'
+    billingStatus: '-- Select --',
+    invoiceNumber: ''
   });
 
   const [isGeneratingNum, setIsGeneratingNum] = useState(false);
@@ -145,7 +146,7 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
       spareParts: '',
       sparePartSerial: '',
       sparePartDescription: '',
-      sparePartRemark: '', billingStatus: '-- Select --'
+      sparePartRemark: '', billingStatus: '-- Select --', invoiceNumber: ''
     });
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -209,8 +210,13 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
 
     setIsSaving(true);
     try {
+      const isInvoiceEligible =
+        (formData.jobType === 'PM' && formData.warrantyStatus === 'Contract') ||
+        (formData.jobType === 'CM' && formData.warrantyStatus === 'Paid Repair');
+
       const jobDataToSave: ServiceJob = {
         ...(formData as ServiceJob),
+        invoiceNumber: isInvoiceEligible ? (formData.invoiceNumber || '').trim() : '',
         travelTimeStart: normalize24hTime(formData.travelTimeStart),
         travelTimeStop: normalize24hTime(formData.travelTimeStop),
         processTimeStart: normalize24hTime(formData.processTimeStart),
@@ -940,20 +946,32 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
               </select>
             </div>
 
-            {/* Billing Status (PM and CM Paid Repair) */}
+            {/* Billing Status & Invoice (PM + Contract and CM + Paid Repair) */}
             {((formData.jobType === 'PM' && formData.warrantyStatus === 'Contract') || (formData.jobType === 'CM' && formData.warrantyStatus === 'Paid Repair')) && (
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Billing Status (พัสดุ)</label>
-                <select
-                  value={formData.billingStatus || '-- Select --'}
-                  onChange={(e) => handleInputChange('billingStatus', e.target.value)}
-                  className="w-full px-2 min-h-[44px] md:min-h-0 py-2 md:py-1.5 text-sm md:text-xs bg-white border border-slate-300 rounded text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                >
-                  <option value="-- Select --">-- Select --</option>
-                  <option value="ยังไม่ได้วางบิล">ยังไม่ได้วางบิล</option>
-                  <option value="วางบิลเรียบร้อยแล้ว">วางบิลเรียบร้อยแล้ว</option>
-                </select>
-              </div>
+              <>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Billing Status (พัสดุ)</label>
+                  <select
+                    value={formData.billingStatus || '-- Select --'}
+                    onChange={(e) => handleInputChange('billingStatus', e.target.value)}
+                    className="w-full px-2 min-h-[44px] md:min-h-0 py-2 md:py-1.5 text-sm md:text-xs bg-white border border-slate-300 rounded text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  >
+                    <option value="-- Select --">-- Select --</option>
+                    <option value="ยังไม่ได้วางบิล">ยังไม่ได้วางบิล</option>
+                    <option value="วางบิลเรียบร้อยแล้ว">วางบิลเรียบร้อยแล้ว</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Invoice (เลขที่ Invoice)</label>
+                  <input
+                    type="text"
+                    placeholder="กรอกเลขที่ Invoice (เช่น IV...)"
+                    value={formData.invoiceNumber || ''}
+                    onChange={(e) => handleInputChange('invoiceNumber', e.target.value)}
+                    className="w-full px-2.5 min-h-[44px] md:min-h-0 py-2 md:py-1.5 text-sm md:text-xs bg-white border border-slate-300 rounded text-slate-800 font-mono focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                </div>
+              </>
             )}
 
             {/* Financial Revenue & Cost */}

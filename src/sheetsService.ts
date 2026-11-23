@@ -6,7 +6,7 @@ const HEADERS = [
   "Hospital Name", "Department", "Equipment Name", "Serial Number", "Equipment Type", 
   "Problem Description", "Safety Q1", "Safety Q2", "Customer Name", "Customer Phone", 
   "Building Floor", "Engineer Name", "Service Date", "Warranty Status", "Remark", 
-  "Document Status", "Revenue", "Cost", "Product", "Is Repair", "Is Complain", "Spare Parts", "Spare Part Serial/12NC", "Spare Part Description", "Spare Part Remark", "Billing Status", "Engineer 2", "Engineer 3", "Engineer 4", "Spare Parts 2", "Spare Part 2 Serial/12NC", "Spare Part 2 Description", "Spare Part 2 Remark", "Travel Time Start", "Travel Time Stop", "Process Time Start", "Process Time Stop", "Process Description", "Spare Parts 3", "Spare Part 3 Serial/12NC", "Spare Part 3 Description", "Spare Part 3 Remark"
+  "Document Status", "Revenue", "Cost", "Product", "Is Repair", "Is Complain", "Spare Parts", "Spare Part Serial/12NC", "Spare Part Description", "Spare Part Remark", "Billing Status", "Engineer 2", "Engineer 3", "Engineer 4", "Spare Parts 2", "Spare Part 2 Serial/12NC", "Spare Part 2 Description", "Spare Part 2 Remark", "Travel Time Start", "Travel Time Stop", "Process Time Start", "Process Time Stop", "Process Description", "Spare Parts 3", "Invoice", "Spare Part 3 Serial/12NC", "Spare Part 3 Description", "Spare Part 3 Remark"
 ];
 
 export const MONTHS = [
@@ -377,9 +377,10 @@ export const mapRowToJob = (row: any[]): ServiceJob => {
     processTimeStop: normalize24hTime(row[41] || row[45] || ''),
     processDescription: row[42] ? String(row[42]) : (row[46] ? String(row[46]) : ''),
     spareParts3: row[43] ? String(row[43]) : '',
-    sparePartSerial3: row[44] ? String(row[44]) : '',
-    sparePartDescription3: row[45] ? String(row[45]) : '',
-    sparePartRemark3: row[46] ? String(row[46]) : '',
+    invoiceNumber: row[44] ? String(row[44]) : '',
+    sparePartSerial3: row[45] ? String(row[45]) : '',
+    sparePartDescription3: row[46] ? String(row[46]) : '',
+    sparePartRemark3: row[47] ? String(row[47]) : '',
   };
 };
 
@@ -433,6 +434,7 @@ export const mapJobToRow = (job: ServiceJob): any[] => {
     normalize24hTime(job.processTimeStop) || '',
     job.processDescription || '',
     job.spareParts3 || '',
+    job.invoiceNumber || '',
     job.sparePartSerial3 || '',
     job.sparePartDescription3 || '',
     job.sparePartRemark3 || ''
@@ -1522,3 +1524,69 @@ export const markIRRSRecordReturned = async (
   return returnDate;
 };
 
+// ==========================================================
+// Software Download (Google Sheet ID: 1LNp4PfxP1SboB0Ejkv3WZrNlFG6Y2Q-MkMA1s3u6o8o)
+// ==========================================================
+
+export const SOFTWARE_DOWNLOAD_SPREADSHEET_ID = '1LNp4PfxP1SboB0Ejkv3WZrNlFG6Y2Q-MkMA1s3u6o8o';
+
+export const resolveDirectDownloadUrl = (rawUrl: string): string => {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+
+  // Allow only safe web protocols
+  if (!/^https?:\/\//i.test(trimmed)) return '';
+
+  // Convert Google Drive share/view URLs into direct download links
+  const filePathMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  if (filePathMatch && filePathMatch[1]) {
+    return `https://drive.google.com/uc?export=download&id=${filePathMatch[1]}`;
+  }
+
+  const openIdMatch = trimmed.match(/drive\.google\.com\/(?:open|uc)\?[^#]*\bid=([a-zA-Z0-9_-]+)/i);
+  if (openIdMatch && openIdMatch[1]) {
+    return `https://drive.google.com/uc?export=download&id=${openIdMatch[1]}`;
+  }
+
+  return trimmed;
+};
+
+export const fetchSoftwareDownloads = async (
+  spreadsheetId: string = SOFTWARE_DOWNLOAD_SPREADSHEET_ID,
+  accessToken: string
+): Promise<import('./types').SoftwareDownloadItem[]> => {
+  const meta = await sheetsGetMeta(spreadsheetId, accessToken);
+  const firstTab = meta.sheets?.[0]?.properties?.title || 'ชีต1';
+  const res = await sheetsGetValues(spreadsheetId, `'${firstTab}'!A1:Z500`, accessToken);
+
+  if (!res.ok) {
+    throw new Error(`ไม่สามารถดึงรายการ Software Download ได้: ${res.error || `Code ${res.status}`}`);
+  }
+
+  const rows = res.values || [];
+  if (rows.length <= 1) return [];
+
+  const headers = (rows[0] || []).map((h: any) => String(h || '').trim().toLowerCase());
+  const fileNameColIdx = headers.findIndex((h) => h.includes('file') && h.includes('name'));
+  const linkColIdx = headers.findIndex(
+    (h) => h.includes('link') || h.includes('download') || h.includes('downdoad')
+  );
+
+  const fnIdx = fileNameColIdx >= 0 ? fileNameColIdx : 0;
+  const lnIdx = linkColIdx >= 0 ? linkColIdx : 1;
+
+  const items: import('./types').SoftwareDownloadItem[] = [];
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i] || [];
+    const fileName = row[fnIdx] ? String(row[fnIdx]).trim() : '';
+    const downloadLink = row[lnIdx] ? String(row[lnIdx]).trim() : '';
+    if (!fileName) continue;
+    items.push({
+      fileName,
+      downloadLink,
+      rowIndex: i + 1,
+    });
+  }
+
+  return items;
+};

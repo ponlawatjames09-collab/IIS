@@ -113,6 +113,7 @@ export default function JobTracker({
       job.hospitalName.toLowerCase().includes(cleanSearch) ||
       (job.serialNumber && job.serialNumber.toLowerCase().includes(cleanSearch)) ||
       (job.equipmentName && job.equipmentName.toLowerCase().includes(cleanSearch)) ||
+      (job.invoiceNumber && job.invoiceNumber.toLowerCase().includes(cleanSearch)) ||
       ([job.engineerName, job.engineer2, job.engineer3, job.engineer4].some(e => e && e.toLowerCase().includes(cleanSearch)));
 
     const cleanSN = searchSN.trim().toLowerCase();
@@ -214,6 +215,8 @@ export default function JobTracker({
       'Warranty Status': job.warrantyStatus || '',
       'Remark': job.remark || '',
       'Document Status': job.documentStatus || '',
+      'Billing Status': job.billingStatus && job.billingStatus !== '-- Select --' ? job.billingStatus : '',
+      'Invoice': job.invoiceNumber || '',
       'Revenue (THB)': job.revenue || 0,
       'Cost (THB)': job.cost || 0,
       'Net Profit (THB)': (job.revenue || 0) - (job.cost || 0)
@@ -245,6 +248,8 @@ export default function JobTracker({
       { wch: 15 }, // Warranty Status
       { wch: 30 }, // Remark
       { wch: 15 }, // Document Status
+      { wch: 20 }, // Billing Status
+      { wch: 18 }, // Invoice
       { wch: 15 }, // Revenue
       { wch: 15 }, // Cost
       { wch: 15 }  // Net Profit
@@ -627,18 +632,25 @@ export default function JobTracker({
                             </div>
                           </td>
 
-                          {/* Billing Status (PM and CM Paid Repair) */}
+                          {/* Billing Status & Invoice (PM Contract and CM Paid Repair) */}
                           <td className="px-3 py-2 md:py-1.5 text-center">
                             {((job.jobType === 'PM' && job.warrantyStatus === 'Contract') || (job.jobType === 'CM' && job.warrantyStatus === 'Paid Repair')) ? (
-                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-tight border ${
-                                job.billingStatus === 'วางบิลเรียบร้อยแล้ว' 
-                                  ? 'bg-emerald-50 text-emerald-600 border-emerald-200'
-                                  : job.billingStatus === 'ยังไม่ได้วางบิล'
-                                  ? 'bg-amber-50 text-amber-600 border-amber-200'
-                                  : 'bg-slate-100 text-slate-500 border-slate-200'
-                              }`}>
-                                {job.billingStatus || '--'}
-                              </span>
+                              <div className="flex flex-col items-center gap-0.5">
+                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-tight border ${
+                                  job.billingStatus === 'วางบิลเรียบร้อยแล้ว' 
+                                    ? 'bg-emerald-50 text-emerald-600 border-emerald-200'
+                                    : job.billingStatus === 'ยังไม่ได้วางบิล'
+                                    ? 'bg-amber-50 text-amber-600 border-amber-200'
+                                    : 'bg-slate-100 text-slate-500 border-slate-200'
+                                }`}>
+                                  {job.billingStatus || '--'}
+                                </span>
+                                {job.invoiceNumber && (
+                                  <span className="text-[10px] font-mono font-semibold text-blue-700 bg-blue-50 border border-blue-100 px-1.5 py-0.2 rounded">
+                                    INV: {job.invoiceNumber}
+                                  </span>
+                                )}
+                              </div>
                             ) : (
                               <span className="text-[10px] text-slate-300">-</span>
                             )}
