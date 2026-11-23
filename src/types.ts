@@ -116,3 +116,20 @@ export interface DispatchRecord {
   status: 'Pending' | 'Completed' | 'Cancelled';
   rowIndex?: number;
 }
+
+export interface IRRSRecord {
+  irrsId: string;
+  day: string;
+  time: string;
+  sparepart: string;
+  hospital: string;
+  product: 'C-ARM' | 'Ultrasound' | string;
+  equipment: string;
+  serial: string;
+  waybill: string;
+  engineer: string;
+  dayreturn: string;
+  qr: string;
+  rowIndex?: number;
+}
+

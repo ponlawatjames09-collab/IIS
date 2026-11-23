@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User } from 'firebase/auth';
-import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle } from 'lucide-react';
+import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle, PackageCheck } from 'lucide-react';
 import { initAuth, googleSignIn, handleSignOut, getAccessToken } from './firebase';
 import { ServiceJob, SystemSettings, CMStatusRecord } from './types';
 import { fetchMonthlyJobs, fetchYearlyJobs, appendJobToSheet, updateJobInSheet, generateNextJobNumber, MONTHS } from './sheetsService';
@@ -24,6 +24,7 @@ import PMServiceTab from './components/PMServiceTab';
 import EngineerAvailabilityView from './components/EngineerAvailabilityView';
 import ThailandHospitalMapView from './components/ThailandHospitalMapView';
 import ServiceReportDashboard from './components/ServiceReportDashboard';
+import IRRSView from './components/IRRSView';
 
 const logoUrl = '/logo.svg';
 
@@ -101,17 +102,31 @@ export default function App() {
   const [isInitializing, setIsInitializing] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [bridgeStatus, setBridgeStatus] = useState<BridgeStatusInfo>({
-    configured: false,
-    mode: 'none',
+    configured: true,
+    mode: 'service_account',
     gasWebAppUrl: '',
-    hasServiceAccount: false,
+    hasServiceAccount: true,
     serviceAccountEmail: null
   });
   const [bridgeEndpointError, setBridgeEndpointError] = useState<string | null>(null);
 
   // App tab navigation state
-  type AppTab = 'dashboard' | 'service-report' | 'today-operations' | 'engineer-availability' | 'form' | 'tracker' | 'billing' | 'settings' | 'cm-status' | 'cm-oncall' | 'pm-schedule' | 'quotation-reader' | 'quotation-dashboard' | 'dispatch-calendar' | 'pm-service' | 'hospital-map';
-  const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
+  type AppTab = 'dashboard' | 'service-report' | 'today-operations' | 'engineer-availability' | 'form' | 'tracker' | 'billing' | 'settings' | 'cm-status' | 'cm-oncall' | 'pm-schedule' | 'quotation-reader' | 'quotation-dashboard' | 'dispatch-calendar' | 'pm-service' | 'hospital-map' | 'irrs';
+  const [initialIrrsScanId, setInitialIrrsScanId] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('irrsId');
+  });
+  const [isStandaloneIrrsReturn, setIsStandaloneIrrsReturn] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return Boolean(params.get('irrsId'));
+  });
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('irrsId') || params.get('tab') === 'irrs') {
+      return 'irrs';
+    }
+    return 'dashboard';
+  });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   const navigateToTab = (tab: AppTab, options?: { clearPrefill?: boolean }) => {
@@ -131,6 +146,7 @@ export default function App() {
     'tracker': 'Active Job Tracker',
     'cm-status': 'CM Record',
     'cm-oncall': 'CM Record Warranty',
+    'irrs': 'IRRS - เบิก/คืน สินค้า',
     'dispatch-calendar': 'Work Plan',
     'pm-schedule': 'PM Schedule',
     'pm-service': 'PM Service Tasks',
@@ -167,6 +183,7 @@ export default function App() {
         { id: 'tracker', label: 'ติดตามงาน (Tracker)', icon: <ListTodo className="w-5 h-5" />, accentClass: 'text-indigo-600 bg-indigo-50' },
         { id: 'cm-status', label: 'CM Record', icon: <Wrench className="w-5 h-5" />, accentClass: 'text-amber-600 bg-amber-50' },
         { id: 'cm-oncall', label: 'CM Record Warranty', icon: <PhoneCall className="w-5 h-5" />, accentClass: 'text-rose-600 bg-rose-50' },
+        { id: 'irrs', label: 'IRRS - เบิก/คืน สินค้า', icon: <PackageCheck className="w-5 h-5" />, accentClass: 'text-cyan-700 bg-cyan-50' },
       ],
     },
     {
@@ -372,22 +389,24 @@ export default function App() {
   const isBridgeReady = Boolean(bridgeStatus.configured || settings.gasWebAppUrl);
   const effectiveToken: string | null = accessToken || (isBridgeReady ? BRIDGE_TOKEN_SENTINEL : null);
 
-  // Fetch jobs when Month or Spreadsheet ID or Bridge/Token changes
+  // Fetch jobs when Month or Spreadsheet ID or Bridge/Token changes (skip while in fast standalone QR scan-return view)
   useEffect(() => {
+    if (isStandaloneIrrsReturn) return;
     if (effectiveToken && settings.spreadsheetId) {
       loadJobs();
     } else {
       setJobs([]);
     }
-  }, [activeMonthYear, settings.spreadsheetId, effectiveToken]);
+  }, [activeMonthYear, settings.spreadsheetId, effectiveToken, isStandaloneIrrsReturn]);
 
   useEffect(() => {
+    if (isStandaloneIrrsReturn) return;
     if (effectiveToken && settings.spreadsheetId) {
       loadYearlyJobs();
     } else {
       setYearlyJobs([]);
     }
-  }, [settings.spreadsheetId, effectiveToken]);
+  }, [settings.spreadsheetId, effectiveToken, isStandaloneIrrsReturn]);
 
   const loadYearlyJobs = async () => {
     if (!effectiveToken || !settings.spreadsheetId) return;
@@ -693,6 +712,30 @@ export default function App() {
     setActiveTab('tracker');
   };
 
+  const exitStandaloneIrrsMode = (nextTab: AppTab = 'irrs') => {
+    setIsStandaloneIrrsReturn(false);
+    setInitialIrrsScanId(null);
+    setActiveTab(nextTab);
+    if (window.location.search.includes('irrsId=')) {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete('irrsId');
+      window.history.replaceState({}, '', nextUrl.pathname + nextUrl.search);
+    }
+  };
+
+  if (isStandaloneIrrsReturn && initialIrrsScanId) {
+    return (
+      <IRRSView
+        settings={settings}
+        accessToken={effectiveToken}
+        initialScanId={initialIrrsScanId}
+        standaloneScanMode={true}
+        onExitStandalone={exitStandaloneIrrsMode}
+        onClearInitialScanId={() => exitStandaloneIrrsMode('irrs')}
+      />
+    );
+  }
+
   return (
     <div id="app-shell" className="h-dvh bg-slate-950 flex font-sans overflow-hidden">
       
@@ -807,6 +850,18 @@ export default function App() {
             >
               <PhoneCall className="w-4 h-4 shrink-0" />
               <span>CM Record Warranty</span>
+            </button>
+
+            <button
+              onClick={() => { setEditingJob(null); setEditingJobIndex(null); setActiveTab('irrs'); }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded text-xs font-semibold transition-all cursor-pointer ${
+                activeTab === 'irrs' 
+                  ? 'bg-blue-600 text-white shadow-sm font-bold' 
+                  : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+              }`}
+            >
+              <PackageCheck className="w-4 h-4 shrink-0" />
+              <span>IRRS - เบิก/คืน สินค้า</span>
             </button>
 
             <button
@@ -1209,6 +1264,15 @@ export default function App() {
             <DispatchCalendarView 
               settings={settings}
               accessToken={effectiveToken}
+            />
+          )}
+
+          {activeTab === 'irrs' && (
+            <IRRSView
+              settings={settings}
+              accessToken={effectiveToken}
+              initialScanId={initialIrrsScanId}
+              onClearInitialScanId={() => setInitialIrrsScanId(null)}
             />
           )}
 

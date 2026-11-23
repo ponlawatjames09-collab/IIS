@@ -1336,3 +1336,189 @@ export const updatePMAssignmentsInSheet = async (spreadsheetId: string, accessTo
     throw new Error(res.error || 'Failed to update PM assignment');
   }
 };
+
+// ==========================================
+// IRRS - เบิก/คืน สินค้า (PM All -> IRRS)
+// ==========================================
+
+const IRRS_SHEET_NAME = 'IRRS';
+const IRRS_HEADERS = [
+  "IRRS-ID", "day", "time", "sparepart", "hospital",
+  "product", "equipment", "serial", "waybill", "engineer", "dayreturn", "QR"
+];
+
+export const formatLocalDateYMD = (d: Date = new Date()): string => {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+export const formatLocalTimeHMS = (d: Date = new Date()): string => {
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mi}:${ss}`;
+};
+
+export const generateNextIRRSId = (
+  existingRecords: import('./types').IRRSRecord[],
+  now: Date = new Date()
+): string => {
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yy = String(now.getFullYear()).slice(-2);
+  const mmyy = `${mm}${yy}`;
+
+  let maxSeq = 0;
+  const regex = new RegExp(`^IRRS(\\d{3,})${mmyy}$`, 'i');
+  for (const rec of existingRecords) {
+    const id = (rec.irrsId || '').trim();
+    const match = id.match(regex);
+    if (match) {
+      const seqNum = parseInt(match[1], 10);
+      if (!isNaN(seqNum) && seqNum > maxSeq) {
+        maxSeq = seqNum;
+      }
+    }
+  }
+  const nextSeq = String(maxSeq + 1).padStart(3, '0');
+  return `IRRS${nextSeq}${mmyy}`;
+};
+
+export const fetchIRRSRecords = async (
+  spreadsheetId: string,
+  accessToken: string
+): Promise<import('./types').IRRSRecord[]> => {
+  const res = await sheetsGetValues(spreadsheetId, `'${IRRS_SHEET_NAME}'!A2:L`, accessToken);
+  if (!res.ok) {
+    if (res.status === 400 || res.status === 404) {
+      return [];
+    }
+    throw new Error(`Failed to fetch IRRS records. ${res.error || `Code: ${res.status}`}`);
+  }
+  if (!res.values || res.values.length === 0) {
+    return [];
+  }
+  return res.values
+    .map((row: any[], index: number) => ({
+      irrsId: row[0] ? String(row[0]).trim() : '',
+      day: row[1] ? String(row[1]).trim() : '',
+      time: row[2] ? String(row[2]).trim() : '',
+      sparepart: row[3] ? String(row[3]).trim() : '',
+      hospital: row[4] ? String(row[4]).trim() : '',
+      product: row[5] ? String(row[5]).trim() : '',
+      equipment: row[6] ? String(row[6]).trim() : '',
+      serial: row[7] ? String(row[7]).trim() : '',
+      waybill: row[8] ? String(row[8]).trim() : '',
+      engineer: row[9] ? String(row[9]).trim() : '',
+      dayreturn: row[10] ? String(row[10]).trim() : '',
+      qr: row[11] ? String(row[11]).trim() : '',
+      rowIndex: index + 2,
+    }))
+    .filter((r) => r.irrsId !== '');
+};
+
+export const appendIRRSRecord = async (
+  spreadsheetId: string,
+  accessToken: string,
+  input: {
+    sparepart: string;
+    hospital: string;
+    product: string;
+    equipment: string;
+    serial: string;
+    waybill: string;
+    engineer: string;
+  },
+  qrOriginUrl: string
+): Promise<import('./types').IRRSRecord> => {
+  // Fetch latest records right at save time so the running IRRS-ID never collides
+  let latestRecords: import('./types').IRRSRecord[] = [];
+  try {
+    latestRecords = await fetchIRRSRecords(spreadsheetId, accessToken);
+  } catch {
+    latestRecords = [];
+  }
+
+  const now = new Date();
+  const irrsId = generateNextIRRSId(latestRecords, now);
+  const day = formatLocalDateYMD(now);
+  const time = formatLocalTimeHMS(now);
+  const cleanOrigin = qrOriginUrl.replace(/\/+$/, '');
+  const qrUrl = `${cleanOrigin}/?irrsId=${encodeURIComponent(irrsId)}`;
+
+  const values = [[
+    irrsId,
+    day,
+    time,
+    input.sparepart.trim(),
+    input.hospital.trim(),
+    input.product.trim(),
+    input.equipment.trim(),
+    input.serial.trim(),
+    input.waybill.trim(),
+    input.engineer.trim(),
+    '',
+    qrUrl
+  ]];
+
+  let res = await sheetsAppendValues(spreadsheetId, `'${IRRS_SHEET_NAME}'!A1`, values, accessToken);
+
+  if (!res.ok && (res.status === 400 || res.status === 404)) {
+    const createRes = await sheetsAddSheet(spreadsheetId, IRRS_SHEET_NAME, accessToken);
+    if (createRes.ok) {
+      await sheetsUpdateValues(
+        spreadsheetId,
+        `'${IRRS_SHEET_NAME}'!A1:L1`,
+        [IRRS_HEADERS],
+        accessToken
+      );
+      res = await sheetsAppendValues(spreadsheetId, `'${IRRS_SHEET_NAME}'!A1`, values, accessToken);
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(`Failed to save IRRS record. ${res.error || `Code: ${res.status}`}`);
+  }
+
+  return {
+    irrsId,
+    day,
+    time,
+    sparepart: input.sparepart.trim(),
+    hospital: input.hospital.trim(),
+    product: input.product.trim(),
+    equipment: input.equipment.trim(),
+    serial: input.serial.trim(),
+    waybill: input.waybill.trim(),
+    engineer: input.engineer.trim(),
+    dayreturn: '',
+    qr: qrUrl,
+    rowIndex: latestRecords.length + 2
+  };
+};
+
+export const markIRRSRecordReturned = async (
+  spreadsheetId: string,
+  accessToken: string,
+  record: import('./types').IRRSRecord,
+  returnDate: string = formatLocalDateYMD(new Date())
+): Promise<string> => {
+  let targetRowIndex = record.rowIndex;
+  if (!targetRowIndex) {
+    const all = await fetchIRRSRecords(spreadsheetId, accessToken);
+    const found = all.find((r) => r.irrsId.toUpperCase() === record.irrsId.toUpperCase());
+    if (!found || !found.rowIndex) {
+      throw new Error(`ไม่พบรายการ ${record.irrsId} ในแผ่นงาน IRRS`);
+    }
+    targetRowIndex = found.rowIndex;
+  }
+
+  const range = `'${IRRS_SHEET_NAME}'!K${targetRowIndex}`;
+  const res = await sheetsUpdateValues(spreadsheetId, range, [[returnDate]], accessToken);
+  if (!res.ok) {
+    throw new Error(`Failed to update return date. ${res.error || `Code: ${res.status}`}`);
+  }
+  return returnDate;
+};
+

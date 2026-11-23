@@ -6,7 +6,7 @@ export interface GoogleBridgeClientConfig {
 
 let bridgeConfig: GoogleBridgeClientConfig = {
   gasWebAppUrl: null,
-  serverConfigured: false,
+  serverConfigured: true,
   preferBridge: true,
 };
 
