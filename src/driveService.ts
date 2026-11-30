@@ -1,10 +1,22 @@
-import { callGoogleBridge, isBridgeToken, shouldUseBridge } from './googleBridgeClient';
+import { callGoogleBridge, getGoogleBridgeConfig, isBridgeToken, shouldUseBridge } from './googleBridgeClient';
 
 export const SMART_SERVICE_IMAGES_FOLDER_ID = '1D63gZYe2e5NYI1JkXLZcOq9b97LPyRVF';
 
+const shouldUseBridgeForDrive = (accessToken?: string | null): boolean => {
+  if (!shouldUseBridge(accessToken)) return false;
+  return Boolean(getGoogleBridgeConfig().gasWebAppUrl) || isBridgeToken(accessToken);
+};
+
+const clearExpiredOAuthToken = () => {
+  try {
+    sessionStorage.removeItem('oauth_access_token');
+    sessionStorage.removeItem('oauth_token_expires_at');
+  } catch {}
+};
+
 /**
  * Google Drive API service for creating folders and uploading PDF/image reports
- * Supports Google OAuth token (preferred for Drive storage quota) and No-Login Bridge Mode (GAS / Shared Drive Service Account).
+ * Supports No-Login Bridge Mode (GAS Execute as: Me / Shared Drive Service Account) and Google OAuth token.
  */
 
 const blobToBase64 = (blob: Blob): Promise<string> =>
@@ -20,7 +32,7 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
   });
 
 export const createDriveFolder = async (accessToken: string, folderName: string): Promise<string> => {
-  if (isBridgeToken(accessToken) && shouldUseBridge(accessToken)) {
+  if (shouldUseBridgeForDrive(accessToken)) {
     const bridgeRes = await callGoogleBridge<{ id: string }>('createDriveFolder', { folderName });
     if (!bridgeRes.ok || !bridgeRes.data?.id) {
       throw new Error(`Failed to create Drive folder: ${bridgeRes.error || `HTTP ${bridgeRes.status}`}`);
@@ -60,7 +72,7 @@ export const uploadPDFToDrive = async (
   filename: string,
   parentFolderId?: string
 ): Promise<{ id: string; webViewLink: string }> => {
-  if (isBridgeToken(accessToken) && shouldUseBridge(accessToken)) {
+  if (shouldUseBridgeForDrive(accessToken)) {
     const base64Data = await blobToBase64(pdfBlob);
     const bridgeRes = await callGoogleBridge<{ id: string; webViewLink: string }>('uploadFile', {
       name: filename,
@@ -104,6 +116,10 @@ export const uploadPDFToDrive = async (
     });
 
     if (!res.ok) {
+      if (res.status === 401) {
+        clearExpiredOAuthToken();
+        throw new Error('เซสชัน Google Sign-In เดิมหมดอายุแล้ว (401) — กรุณารีเฟรชหน้าเว็บเพื่อใช้งานโหมด No-Login อัตโนมัติ');
+      }
       const errTxt = await res.text();
       throw new Error(`Failed to upload PDF: ${errTxt}`);
     }
@@ -174,7 +190,7 @@ export const uploadImageToDrive = async (
   const targetFolderId = parentFolderId || SMART_SERVICE_IMAGES_FOLDER_ID;
   const prepared = await compressImageIfNeeded(imageFile);
 
-  if (isBridgeToken(accessToken) && shouldUseBridge(accessToken)) {
+  if (shouldUseBridgeForDrive(accessToken)) {
     const base64Data = await blobToBase64(prepared.blob);
     const bridgeRes = await callGoogleBridge<{ id: string; webViewLink: string }>('uploadFile', {
       name: prepared.name,
@@ -213,6 +229,10 @@ export const uploadImageToDrive = async (
       body: multipartBlob
     });
     if (!res.ok) {
+      if (res.status === 401) {
+        clearExpiredOAuthToken();
+        throw new Error('เซสชัน Google Sign-In เดิมหมดอายุแล้ว (401) — กรุณารีเฟรชหน้าเว็บ 1 ครั้งเพื่อให้ระบบใช้ Apps Script Bridge แบบไม่ต้อง Login Mail (หรือกด Sign In ใหม่)');
+      }
       const errTxt = await res.text();
       throw new Error(`Failed to upload Image: ${errTxt}`);
     }

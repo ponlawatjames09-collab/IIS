@@ -1,13 +1,42 @@
+export const GOOGLE_APPS_SCRIPT_MANIFEST = `{
+  "timeZone": "Asia/Bangkok",
+  "dependencies": {},
+  "exceptionLogging": "STACKDRIVER",
+  "runtimeVersion": "V8",
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive"
+  ],
+  "webapp": {
+    "executeAs": "USER_DEPLOYING",
+    "access": "ANYONE_ANONYMOUS"
+  }
+}`;
+
 /**
  * Ready-to-deploy Google Apps Script (Code.gs) template for No-Login Real-Time Sync
  * between IIS Call Service and Google Sheets / Google Drive.
  */
 export const GOOGLE_APPS_SCRIPT_CODE = `// ==========================================================
 // IIS Call Service — Google Apps Script Bridge (Code.gs)
-// Deploy as: Web app
-// Execute as: Me
-// Who has access: Anyone
+// ขั้นตอนสำคัญ:
+// 1) กดเลือกฟังก์ชัน authorizeDriveAccess ด้านบน แล้วกด ▶ Run 1 ครั้ง เพื่อกด Allow สิทธิ์ Google Drive
+// 2) กด Deploy > New deployment > Web app
+//    Execute as: Me | Who has access: Anyone
 // ==========================================================
+
+var DEFAULT_IMAGES_FOLDER_ID = "1D63gZYe2e5NYI1JkXLZcOq9b97LPyRVF";
+
+function authorizeDriveAccess() {
+  var folder = DriveApp.getFolderById(DEFAULT_IMAGES_FOLDER_ID);
+  var root = DriveApp.getRootFolder();
+  Logger.log("Drive Authorized! Folder: " + folder.getName() + " | Root: " + root.getName());
+  return {
+    ok: true,
+    folderId: folder.getId(),
+    folderName: folder.getName()
+  };
+}
 
 function doGet(e) {
   return jsonOut_({
@@ -27,10 +56,25 @@ function doPost(e) {
 
     switch (action) {
       case "ping":
-        return jsonOut_({
-          ok: true,
-          data: { message: "Apps Script Bridge connected", timestamp: new Date().toISOString() }
-        });
+        var checkFolderId = payload.folderId || DEFAULT_IMAGES_FOLDER_ID;
+        try {
+          var folder = DriveApp.getFolderById(checkFolderId);
+          return jsonOut_({
+            ok: true,
+            data: {
+              message: "Apps Script Bridge + Drive (" + folder.getName() + ") พร้อมใช้งาน!",
+              folderName: folder.getName(),
+              driveAuthorized: true,
+              timestamp: new Date().toISOString()
+            }
+          });
+        } catch (driveErr) {
+          return jsonOut_({
+            ok: false,
+            status: 403,
+            error: "Apps Script ยังไม่ได้รับสิทธิ์ Google Drive: " + (driveErr && driveErr.message ? driveErr.message : String(driveErr))
+          });
+        }
 
       case "getMetadata":
         return handleGetMetadata_(payload);

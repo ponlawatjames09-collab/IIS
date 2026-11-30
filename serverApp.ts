@@ -760,11 +760,14 @@ export function createExpressApp() {
       const cfg = await hydrateGasUrlFromSheetIfNeeded(loadBridgeConfig());
       const targetGasUrl = (typeof gasWebAppUrl === "string" && gasWebAppUrl.trim()) || cfg.gasWebAppUrl;
       const isDriveAction = action === "uploadFile" || action === "createDriveFolder";
+      const isExplicitGasUrl = typeof gasWebAppUrl === "string" && gasWebAppUrl.trim().length > 0;
 
       // Hybrid routing:
-      // - If Service Account is present AND it's a Sheets action (not Drive upload/folder), prefer ultra-fast Service Account.
-      // - For Drive actions (uploadFile / createDriveFolder), prefer Apps Script (Execute as: Me) if configured so personal My Drive uploads succeed without quota error; otherwise use Service Account (works for Shared Drives).
-      const shouldUseGas = Boolean(targetGasUrl) && (isDriveAction || !cfg.serviceAccount);
+      // - If Service Account is present AND it's a Sheets action (not Drive upload/folder or explicit GAS ping), prefer ultra-fast Service Account.
+      // - For Drive actions (uploadFile / createDriveFolder) and ping when GAS URL is active/passed, route through Apps Script (Execute as: Me).
+      const shouldUseGas =
+        Boolean(targetGasUrl) &&
+        (isDriveAction || (action === "ping" && (isExplicitGasUrl || Boolean(cfg.gasWebAppUrl))) || !cfg.serviceAccount);
 
       // Priority 1: Google Apps Script Web App Bridge
       if (shouldUseGas && targetGasUrl) {
@@ -787,7 +790,7 @@ export function createExpressApp() {
             error:
               "Apps Script Web App ไม่สามารถเข้าถึงได้แบบสาธารณะ (HTTP " +
               gasResult.status +
-              ") — กรุณาตรวจสอบในหน้า Apps Script ว่ากด Deploy > New deployment > Web app โดยตั้งค่า Execute as: Me และ Who has access: Anyone แล้วคัดลอกลิงก์ /exec ล่าสุดมาวางใหม่ (หากบัญชี Google Workspace องค์กรบล็อกการแชร์แบบ Anyone ให้สร้าง Apps Script บนบัญชี @gmail.com ส่วนตัว หรือใช้แท็บ Service Account JSON แทน)"
+              ") — กรุณาตรวจสอบในหน้า Apps Script ว่ากด Deploy > New deployment > Web app โดยตั้งค่า Execute as: Me และ Who has access: Anyone แล้วคัดลอกลิงก์ /exec ล่าสุดมาวางใหม่ (หากบัญชี Google Workspace องค์กรบล็อกการแชร์แบบ Anyone ให้สร้าง Apps Script บนบัญชี @gmail.com ส่วนตัว)"
           });
         }
 
@@ -803,6 +806,21 @@ export function createExpressApp() {
         }
 
         if (!parsed.ok) {
+          const errStr = String(parsed.error || "");
+          if (
+            errStr.includes("DriveApp") ||
+            errStr.includes("auth/drive") ||
+            errStr.includes("permission to call") ||
+            errStr.includes("สิทธิ์ Google Drive")
+          ) {
+            return res.status(200).json({
+              ...parsed,
+              ok: false,
+              status: Number(parsed.status) || 403,
+              error:
+                "Apps Script ยังไม่ได้รับสิทธิ์เข้าถึง Google Drive — ให้เปิด script.google.com ด้วยบัญชีเจ้าของโฟลเดอร์ (ponlawat.james09@gmail.com) -> คัดลอก Code.gs ล่าสุดจากหน้า System Connections -> เลือกฟังก์ชัน authorizeDriveAccess แล้วกด ▶ Run เพื่อกด Allow ยืนยันสิทธิ์ Drive -> จากนั้นกด Deploy > New deployment (หรือ Manage deployments > Edit > New version) แล้วนำลิงก์ /exec มาบันทึกใหม่"
+            });
+          }
           return res.status(200).json({
             ...parsed,
             ok: false,

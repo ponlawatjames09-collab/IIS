@@ -3,7 +3,7 @@ import { Database, Activity, Plus, Trash2, CheckCircle2, MessageSquare, AlertCir
 import { SystemSettings } from '../types';
 import { createSpreadsheet, testSheetsConnection } from '../sheetsService';
 import { createDriveFolder } from '../driveService';
-import { GOOGLE_APPS_SCRIPT_CODE } from '../gasBridgeTemplate';
+import { GOOGLE_APPS_SCRIPT_CODE, GOOGLE_APPS_SCRIPT_MANIFEST } from '../gasBridgeTemplate';
 import { BRIDGE_TOKEN_SENTINEL, pingGoogleBridge, setGoogleBridgeConfig } from '../googleBridgeClient';
 
 export interface BridgeStatusInfo {
@@ -42,12 +42,11 @@ export default function Settings({
   const [cmOnCallSpreadsheetInput, setCmOnCallSpreadsheetInput] = useState(settings.cmOnCallSpreadsheetId || '19c9vJhO4qMdCP1O7rwWP_aUZyTqQrTwnzWWxtH7zDdE');
 
   // No-Login Bridge states
-  const [bridgeTab, setBridgeTab] = useState<'gas' | 'service_account'>(
-    bridgeStatus?.mode === 'gas' ? 'gas' : 'service_account'
-  );
+  const [bridgeTab, setBridgeTab] = useState<'gas' | 'service_account'>('gas');
   const [gasUrlInput, setGasUrlInput] = useState(settings.gasWebAppUrl || bridgeStatus?.gasWebAppUrl || '');
   const [serviceAccountInput, setServiceAccountInput] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedManifest, setCopiedManifest] = useState(false);
   const [copiedSaEmail, setCopiedSaEmail] = useState(false);
   const [showCodePreview, setShowCodePreview] = useState(false);
   const [isSavingBridge, setIsSavingBridge] = useState(false);
@@ -123,6 +122,16 @@ export default function Settings({
       await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_CODE);
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 2500);
+    } catch {
+      setShowCodePreview(true);
+    }
+  };
+
+  const handleCopyManifest = async () => {
+    try {
+      await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_MANIFEST);
+      setCopiedManifest(true);
+      setTimeout(() => setCopiedManifest(false), 2500);
     } catch {
       setShowCodePreview(true);
     }
@@ -510,9 +519,9 @@ export default function Settings({
             {bridgeTab === 'gas' ? (
               <div className="space-y-3">
                 <div className="bg-slate-50 border border-slate-200 rounded p-3 text-xs text-slate-700 space-y-1.5">
-                  <div className="font-bold text-slate-800 flex items-center justify-between">
+                  <div className="font-bold text-slate-800 flex flex-wrap items-center justify-between gap-2">
                     <span>ขั้นตอนตั้งค่าครั้งเดียว (ใช้งานได้ทุกเครื่องตลอดไป):</span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => setShowCodePreview(!showCodePreview)}
@@ -520,6 +529,15 @@ export default function Settings({
                       >
                         <Code2 className="w-3.5 h-3.5" />
                         <span>{showCodePreview ? 'ซ่อนโค้ด' : 'ดูโค้ด'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyManifest}
+                        className="px-2 py-1 text-[11px] font-bold text-slate-700 hover:text-slate-900 bg-white border border-slate-300 rounded flex items-center gap-1 cursor-pointer"
+                        title="ใช้กรณีโปรเจกต์ Apps Script เดิมจำกัดสิทธิ์ oauthScopes ใน appsscript.json"
+                      >
+                        {copiedManifest ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedManifest ? 'คัดลอก appsscript.json แล้ว!' : 'คัดลอก appsscript.json'}</span>
                       </button>
                       <button
                         type="button"
@@ -532,20 +550,26 @@ export default function Settings({
                     </div>
                   </div>
                   <div className="bg-emerald-50 border border-emerald-200 rounded p-2 text-[11px] text-emerald-900 leading-relaxed">
-                    <strong>สำหรับอัปโหลดรูปภาพเข้า SmartService_Images โดยไม่ต้อง Login Mail:</strong> เจ้าของ Google Drive (เช่น <code>ponlawat.james09@gmail.com</code>) Deploy โค้ดนี้เพียงครั้งเดียว ระบบจะเก็บ URL ลง Google Sheet ให้ทุกเครื่องใช้งานร่วมกันอัตโนมัติ (Google Sheets ยังคงใช้ Service Account ความเร็วสูงตามปกติ)
+                    <strong>สำหรับอัปโหลดรูปภาพเข้า SmartService_Images โดยไม่ต้อง Login Mail:</strong> เจ้าของ Google Drive (<code>ponlawat.james09@gmail.com</code>) ตั้งค่าเพียงครั้งเดียว ระบบจะเก็บ URL ลง Google Sheet ให้ทุกเครื่องใช้งานร่วมกันอัตโนมัติ
                   </div>
                   <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600 leading-relaxed">
-                    <li>เปิดไฟล์ Google Sheet ของคุณ แล้วกดเมนู <strong>Extensions (ส่วนขยาย) &gt; Apps Script</strong> หรือไปที่ <code className="bg-white px-1 py-0.5 rounded border border-slate-200">script.google.com</code></li>
-                    <li>ลบโค้ดเดิมออกทั้งหมด แล้วกด <strong>คัดลอก Code.gs</strong> ด้านบนไปวางแทนที่ จากนั้นกด Save (Ctrl+S)</li>
-                    <li>กด <strong>Deploy &gt; New deployment &gt; Select type: Web app</strong> ตั้งค่า <strong>Execute as: Me</strong> และ <strong>Who has access: Anyone</strong> แล้วกด Deploy และอนุญาตสิทธิ์ Google ครั้งแรก</li>
-                    <li>คัดลอก <strong>Web app URL</strong> (<code className="bg-white px-1 py-0.5 rounded border border-slate-200">https://script.google.com/macros/s/.../exec</code>) มาวางในช่องด้านล่างแล้วกดบันทึก</li>
+                    <li>เปิด <code className="bg-white px-1 py-0.5 rounded border border-slate-200">script.google.com</code> ด้วยบัญชี <strong>ponlawat.james09@gmail.com</strong> (แนะนำกด <strong>+ New project</strong>)</li>
+                    <li>ลบโค้ดเดิมออกทั้งหมด กด <strong>คัดลอก Code.gs</strong> ด้านบนไปวางแทนที่ แล้วกด Save (Ctrl+S)</li>
+                    <li><strong className="text-rose-700">สำคัญมาก (ปลดล็อกสิทธิ์ Drive):</strong> เลือกฟังก์ชัน <code className="bg-amber-50 px-1 py-0.5 rounded border border-amber-300 font-bold text-amber-900">authorizeDriveAccess</code> ด้านบน แล้วกด <strong>▶ Run</strong> จากนั้นกด <em>Review permissions &gt; Advanced &gt; Allow</em> เพื่ออนุญาตสิทธิ์ Google Drive (ถ้ามีไฟล์ <code>appsscript.json</code> ให้วางทับด้วย)</li>
+                    <li>กด <strong>Deploy &gt; New deployment &gt; Web app</strong> ตั้งค่า <strong>Execute as: Me</strong> และ <strong>Who has access: Anyone</strong></li>
+                    <li>คัดลอก <strong>Web app URL</strong> (<code className="bg-white px-1 py-0.5 rounded border border-slate-200">https://script.google.com/macros/s/.../exec</code>) มาวางด้านล่างแล้วกด <strong>Save &amp; Test Bridge</strong></li>
                   </ol>
                 </div>
 
                 {showCodePreview && (
-                  <pre className="bg-slate-950 text-emerald-300 text-[10px] font-mono p-3 rounded max-h-56 overflow-auto border border-slate-800">
-                    {GOOGLE_APPS_SCRIPT_CODE}
-                  </pre>
+                  <div className="space-y-2">
+                    <pre className="bg-slate-950 text-emerald-300 text-[10px] font-mono p-3 rounded max-h-56 overflow-auto border border-slate-800">
+                      {GOOGLE_APPS_SCRIPT_CODE}
+                    </pre>
+                    <pre className="bg-slate-900 text-amber-300 text-[10px] font-mono p-3 rounded max-h-40 overflow-auto border border-slate-800">
+                      {`// appsscript.json (Project Settings > Show "appsscript.json" manifest file in editor)\n` + GOOGLE_APPS_SCRIPT_MANIFEST}
+                    </pre>
+                  </div>
                 )}
 
                 <div>

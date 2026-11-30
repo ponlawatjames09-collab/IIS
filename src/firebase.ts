@@ -21,29 +21,29 @@ provider.addScope('https://www.googleapis.com/auth/chat.messages.create');
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 
-// Initialize Auth listener and restore token
+// Initialize Auth listener and restore token only if not expired
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
-  // Try to load cached token from session storage or let it restore via signInWithPopup
   const savedToken = sessionStorage.getItem('oauth_access_token');
-  if (savedToken) {
+  const savedExpiresAt = Number(sessionStorage.getItem('oauth_token_expires_at') || '0');
+  if (savedToken && savedExpiresAt > Date.now()) {
     cachedAccessToken = savedToken;
+  } else {
+    cachedAccessToken = null;
+    sessionStorage.removeItem('oauth_access_token');
+    sessionStorage.removeItem('oauth_token_expires_at');
   }
 
   return onAuthStateChanged(auth, async (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        sessionStorage.removeItem('oauth_access_token');
-        if (onAuthFailure) onAuthFailure();
-      }
-    } else {
+    const currentExpiresAt = Number(sessionStorage.getItem('oauth_token_expires_at') || '0');
+    if (user && cachedAccessToken && currentExpiresAt > Date.now()) {
+      if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
+    } else if (!isSigningIn) {
       cachedAccessToken = null;
       sessionStorage.removeItem('oauth_access_token');
+      sessionStorage.removeItem('oauth_token_expires_at');
       if (onAuthFailure) onAuthFailure();
     }
   });
@@ -61,6 +61,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 
     cachedAccessToken = credential.accessToken;
     sessionStorage.setItem('oauth_access_token', cachedAccessToken);
+    sessionStorage.setItem('oauth_token_expires_at', String(Date.now() + 50 * 60 * 1000));
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (error: any) {
     console.error('Google Sign-In Error:', error);
@@ -71,6 +72,10 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 };
 
 export const getAccessToken = (): string | null => {
+  const expiresAt = Number(sessionStorage.getItem('oauth_token_expires_at') || '0');
+  if (!cachedAccessToken || (expiresAt && Date.now() >= expiresAt)) {
+    return null;
+  }
   return cachedAccessToken;
 };
 
@@ -78,5 +83,6 @@ export const handleSignOut = async () => {
   await signOut(auth);
   cachedAccessToken = null;
   sessionStorage.removeItem('oauth_access_token');
+  sessionStorage.removeItem('oauth_token_expires_at');
 };
 

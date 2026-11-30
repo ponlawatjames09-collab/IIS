@@ -2042,7 +2042,8 @@ function createExpressApp() {
       const cfg = await hydrateGasUrlFromSheetIfNeeded(loadBridgeConfig());
       const targetGasUrl = typeof gasWebAppUrl === "string" && gasWebAppUrl.trim() || cfg.gasWebAppUrl;
       const isDriveAction = action === "uploadFile" || action === "createDriveFolder";
-      const shouldUseGas = Boolean(targetGasUrl) && (isDriveAction || !cfg.serviceAccount);
+      const isExplicitGasUrl = typeof gasWebAppUrl === "string" && gasWebAppUrl.trim().length > 0;
+      const shouldUseGas = Boolean(targetGasUrl) && (isDriveAction || action === "ping" && (isExplicitGasUrl || Boolean(cfg.gasWebAppUrl)) || !cfg.serviceAccount);
       if (shouldUseGas && targetGasUrl) {
         if (targetGasUrl.endsWith("/dev")) {
           return res.status(200).json({
@@ -2057,7 +2058,7 @@ function createExpressApp() {
           return res.status(200).json({
             ok: false,
             status: 403,
-            error: "Apps Script Web App \u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E40\u0E02\u0E49\u0E32\u0E16\u0E36\u0E07\u0E44\u0E14\u0E49\u0E41\u0E1A\u0E1A\u0E2A\u0E32\u0E18\u0E32\u0E23\u0E13\u0E30 (HTTP " + gasResult.status + ") \u2014 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32 Apps Script \u0E27\u0E48\u0E32\u0E01\u0E14 Deploy > New deployment > Web app \u0E42\u0E14\u0E22\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 Execute as: Me \u0E41\u0E25\u0E30 Who has access: Anyone \u0E41\u0E25\u0E49\u0E27\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E25\u0E34\u0E07\u0E01\u0E4C /exec \u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E21\u0E32\u0E27\u0E32\u0E07\u0E43\u0E2B\u0E21\u0E48 (\u0E2B\u0E32\u0E01\u0E1A\u0E31\u0E0D\u0E0A\u0E35 Google Workspace \u0E2D\u0E07\u0E04\u0E4C\u0E01\u0E23\u0E1A\u0E25\u0E47\u0E2D\u0E01\u0E01\u0E32\u0E23\u0E41\u0E0A\u0E23\u0E4C\u0E41\u0E1A\u0E1A Anyone \u0E43\u0E2B\u0E49\u0E2A\u0E23\u0E49\u0E32\u0E07 Apps Script \u0E1A\u0E19\u0E1A\u0E31\u0E0D\u0E0A\u0E35 @gmail.com \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27 \u0E2B\u0E23\u0E37\u0E2D\u0E43\u0E0A\u0E49\u0E41\u0E17\u0E47\u0E1A Service Account JSON \u0E41\u0E17\u0E19)"
+            error: "Apps Script Web App \u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E40\u0E02\u0E49\u0E32\u0E16\u0E36\u0E07\u0E44\u0E14\u0E49\u0E41\u0E1A\u0E1A\u0E2A\u0E32\u0E18\u0E32\u0E23\u0E13\u0E30 (HTTP " + gasResult.status + ") \u2014 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32 Apps Script \u0E27\u0E48\u0E32\u0E01\u0E14 Deploy > New deployment > Web app \u0E42\u0E14\u0E22\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 Execute as: Me \u0E41\u0E25\u0E30 Who has access: Anyone \u0E41\u0E25\u0E49\u0E27\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E25\u0E34\u0E07\u0E01\u0E4C /exec \u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E21\u0E32\u0E27\u0E32\u0E07\u0E43\u0E2B\u0E21\u0E48 (\u0E2B\u0E32\u0E01\u0E1A\u0E31\u0E0D\u0E0A\u0E35 Google Workspace \u0E2D\u0E07\u0E04\u0E4C\u0E01\u0E23\u0E1A\u0E25\u0E47\u0E2D\u0E01\u0E01\u0E32\u0E23\u0E41\u0E0A\u0E23\u0E4C\u0E41\u0E1A\u0E1A Anyone \u0E43\u0E2B\u0E49\u0E2A\u0E23\u0E49\u0E32\u0E07 Apps Script \u0E1A\u0E19\u0E1A\u0E31\u0E0D\u0E0A\u0E35 @gmail.com \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27)"
           });
         }
         let parsed;
@@ -2071,6 +2072,15 @@ function createExpressApp() {
           });
         }
         if (!parsed.ok) {
+          const errStr = String(parsed.error || "");
+          if (errStr.includes("DriveApp") || errStr.includes("auth/drive") || errStr.includes("permission to call") || errStr.includes("\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C Google Drive")) {
+            return res.status(200).json({
+              ...parsed,
+              ok: false,
+              status: Number(parsed.status) || 403,
+              error: "Apps Script \u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E23\u0E31\u0E1A\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E40\u0E02\u0E49\u0E32\u0E16\u0E36\u0E07 Google Drive \u2014 \u0E43\u0E2B\u0E49\u0E40\u0E1B\u0E34\u0E14 script.google.com \u0E14\u0E49\u0E27\u0E22\u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C (ponlawat.james09@gmail.com) -> \u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01 Code.gs \u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E08\u0E32\u0E01\u0E2B\u0E19\u0E49\u0E32 System Connections -> \u0E40\u0E25\u0E37\u0E2D\u0E01\u0E1F\u0E31\u0E07\u0E01\u0E4C\u0E0A\u0E31\u0E19 authorizeDriveAccess \u0E41\u0E25\u0E49\u0E27\u0E01\u0E14 \u25B6 Run \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E01\u0E14 Allow \u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C Drive -> \u0E08\u0E32\u0E01\u0E19\u0E31\u0E49\u0E19\u0E01\u0E14 Deploy > New deployment (\u0E2B\u0E23\u0E37\u0E2D Manage deployments > Edit > New version) \u0E41\u0E25\u0E49\u0E27\u0E19\u0E33\u0E25\u0E34\u0E07\u0E01\u0E4C /exec \u0E21\u0E32\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E43\u0E2B\u0E21\u0E48"
+            });
+          }
           return res.status(200).json({
             ...parsed,
             ok: false,
