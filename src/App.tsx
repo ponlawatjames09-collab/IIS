@@ -1221,6 +1221,8 @@ export default function App() {
                   setActiveTab('form');
                 }}
                 onTriggerPDF={(job) => setPdfJob(job)}
+                onGoogleSignIn={handleLogin}
+                onNavigateToSettings={() => setActiveTab('settings')}
               />
             )}
 
@@ -1242,6 +1244,8 @@ export default function App() {
                   setActiveTab('form');
                 }}
                 onTriggerPDF={(job) => setPdfJob(job)}
+                onGoogleSignIn={handleLogin}
+                onNavigateToSettings={() => setActiveTab('settings')}
               />
             )}
 

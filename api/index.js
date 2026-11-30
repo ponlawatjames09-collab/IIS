@@ -1502,6 +1502,97 @@ function saveBridgeConfig(config) {
     console.warn("Could not persist bridge config file:", err);
   }
 }
+var SYSTEM_CONFIG_TAB = "_SystemConfig";
+var sheetConfigHydrated = false;
+var sheetConfigHydratingPromise = null;
+async function hydrateGasUrlFromSheetIfNeeded(cfg) {
+  if (cfg.gasWebAppUrl || !cfg.serviceAccount || !cfg.spreadsheetId) {
+    return cfg;
+  }
+  if (sheetConfigHydrated) {
+    return memoryBridgeConfig || cfg;
+  }
+  if (!sheetConfigHydratingPromise) {
+    sheetConfigHydratingPromise = (async () => {
+      try {
+        const token = await getServiceAccountAccessToken(cfg.serviceAccount);
+        const range = encodeURIComponent(`'${SYSTEM_CONFIG_TAB}'!A1:B10`);
+        const res = await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${cfg.spreadsheetId}/values/${range}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          const rows = data?.values || [];
+          const row = rows.find((r) => String(r?.[0] || "").trim() === "gasWebAppUrl");
+          const savedUrl = row && row[1] ? String(row[1]).trim() : "";
+          if (savedUrl) {
+            const updated = { ...cfg, gasWebAppUrl: savedUrl };
+            saveBridgeConfig(updated);
+          }
+        }
+      } catch (err) {
+        console.warn("Could not hydrate gasWebAppUrl from _SystemConfig:", err);
+      } finally {
+        sheetConfigHydrated = true;
+        sheetConfigHydratingPromise = null;
+      }
+    })();
+  }
+  await sheetConfigHydratingPromise;
+  return memoryBridgeConfig || cfg;
+}
+async function persistGasUrlToSheet(cfg, gasUrl) {
+  if (!cfg.serviceAccount || !cfg.spreadsheetId) return;
+  try {
+    const token = await getServiceAccountAccessToken(cfg.serviceAccount);
+    const jsonHeaders = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json"
+    };
+    const range = encodeURIComponent(`'${SYSTEM_CONFIG_TAB}'!A1:B2`);
+    let putRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${cfg.spreadsheetId}/values/${range}?valueInputOption=USER_ENTERED`,
+      {
+        method: "PUT",
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          values: [
+            ["key", "value"],
+            ["gasWebAppUrl", gasUrl]
+          ]
+        })
+      }
+    );
+    if (putRes.status === 400 || putRes.status === 404) {
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${cfg.spreadsheetId}:batchUpdate`,
+        {
+          method: "POST",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            requests: [{ addSheet: { properties: { title: SYSTEM_CONFIG_TAB, hidden: true } } }]
+          })
+        }
+      );
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${cfg.spreadsheetId}/values/${range}?valueInputOption=USER_ENTERED`,
+        {
+          method: "PUT",
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            values: [
+              ["key", "value"],
+              ["gasWebAppUrl", gasUrl]
+            ]
+          })
+        }
+      );
+    }
+  } catch (err) {
+    console.warn("Could not persist gasWebAppUrl to _SystemConfig:", err);
+  }
+}
 var cachedServiceToken = null;
 async function getServiceAccountAccessToken(sa) {
   if (cachedServiceToken && cachedServiceToken.email === sa.client_email && Date.now() < cachedServiceToken.expiresAt - 6e4) {
@@ -1697,7 +1788,7 @@ async function executeViaServiceAccount(sa, action, payload) {
         mimeType: "application/vnd.google-apps.folder"
       };
       if (payload.parentFolderId) bodyPayload.parents = [payload.parentFolderId];
-      const res = await fetch("https://www.googleapis.com/drive/v3/files", {
+      const res = await fetch("https://www.googleapis.com/drive/v3/files?supportsAllDrives=true", {
         method: "POST",
         headers: jsonHeaders,
         body: JSON.stringify(bodyPayload)
@@ -1734,7 +1825,7 @@ Content-Type: ${metadata.mimeType}\r
 --${boundary}--`, "utf8");
       const multipartBody = Buffer.concat([metaPart, fileBuffer, endPart]);
       const res = await fetch(
-        "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",
+        "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink",
         {
           method: "POST",
           headers: {
@@ -1746,9 +1837,16 @@ Content-Type: ${metadata.mimeType}\r
       );
       const data = await res.json();
       if (!res.ok) {
+        const rawMsg = data?.error?.message || "Failed to upload file";
+        let friendlyMsg = rawMsg;
+        if (res.status === 404 && payload.parentFolderId) {
+          friendlyMsg = `\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C Google Drive ID ${payload.parentFolderId} \u2014 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E41\u0E0A\u0E23\u0E4C\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E19\u0E35\u0E49\u0E43\u0E2B\u0E49 ${sa.client_email} \u0E14\u0E49\u0E27\u0E22\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C Editor / Content Manager (\u0E2B\u0E23\u0E37\u0E2D\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 Apps Script Web App URL \u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32 System Connections)`;
+        } else if (rawMsg.toLowerCase().includes("storage quota")) {
+          friendlyMsg = `\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E40\u0E02\u0E49\u0E32 My Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E1C\u0E48\u0E32\u0E19 Service Account \u0E44\u0E14\u0E49\u0E42\u0E14\u0E22\u0E15\u0E23\u0E07 \u2014 \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E2B\u0E49\u0E17\u0E38\u0E01\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E23\u0E39\u0E1B\u0E40\u0E02\u0E49\u0E32 SmartService_Images (${payload.parentFolderId || "1D63gZYe2e5NYI1JkXLZcOq9b97LPyRVF"}) \u0E42\u0E14\u0E22\u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07 Login Mail \u0E01\u0E23\u0E38\u0E13\u0E32\u0E43\u0E2B\u0E49\u0E40\u0E08\u0E49\u0E32\u0E02\u0E2D\u0E07\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E27\u0E32\u0E07 Apps Script Web App URL (Execute as: Me) \u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32 System Connections 1 \u0E04\u0E23\u0E31\u0E49\u0E07`;
+        }
         return {
           status: res.status,
-          body: { ok: false, status: res.status, error: data?.error?.message || "Failed to upload file" }
+          body: { ok: false, status: res.status, error: friendlyMsg }
         };
       }
       return { status: 200, body: { ok: true, data } };
@@ -1865,8 +1963,8 @@ function createExpressApp() {
   const app = express();
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
-  app.get("/api/bridge/config", (req, res) => {
-    const cfg = loadBridgeConfig();
+  app.get("/api/bridge/config", async (req, res) => {
+    const cfg = await hydrateGasUrlFromSheetIfNeeded(loadBridgeConfig());
     const mode = cfg.gasWebAppUrl ? "gas" : cfg.serviceAccount ? "service_account" : "none";
     res.json({
       configured: mode !== "none",
@@ -1880,7 +1978,7 @@ function createExpressApp() {
       drivePdfFolderId: cfg.drivePdfFolderId
     });
   });
-  app.post("/api/bridge/config", (req, res) => {
+  app.post("/api/bridge/config", async (req, res) => {
     try {
       const current = loadBridgeConfig();
       const {
@@ -1914,6 +2012,10 @@ function createExpressApp() {
         cachedServiceToken = null;
       }
       saveBridgeConfig(next);
+      sheetConfigHydrated = true;
+      if (typeof gasWebAppUrl === "string") {
+        await persistGasUrlToSheet(next, next.gasWebAppUrl);
+      }
       const mode = next.gasWebAppUrl ? "gas" : next.serviceAccount ? "service_account" : "none";
       res.json({
         success: true,
@@ -1937,9 +2039,11 @@ function createExpressApp() {
       if (!action) {
         return res.status(400).json({ ok: false, error: "action is required" });
       }
-      const cfg = loadBridgeConfig();
+      const cfg = await hydrateGasUrlFromSheetIfNeeded(loadBridgeConfig());
       const targetGasUrl = typeof gasWebAppUrl === "string" && gasWebAppUrl.trim() || cfg.gasWebAppUrl;
-      if (targetGasUrl) {
+      const isDriveAction = action === "uploadFile" || action === "createDriveFolder";
+      const shouldUseGas = Boolean(targetGasUrl) && (isDriveAction || !cfg.serviceAccount);
+      if (shouldUseGas && targetGasUrl) {
         if (targetGasUrl.endsWith("/dev")) {
           return res.status(200).json({
             ok: false,

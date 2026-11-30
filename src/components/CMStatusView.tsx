@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { SystemSettings, CMStatusRecord } from '../types';
 import { fetchCMStatusRecords, appendCMStatusRecord, updateCMStatusRecord } from '../sheetsService';
-import { uploadImageToDrive, createDriveFolder } from '../driveService';
+import { uploadImageToDrive, SMART_SERVICE_IMAGES_FOLDER_ID } from '../driveService';
 import { isBridgeToken } from '../googleBridgeClient';
-import { AlertCircle, Camera, UploadCloud, RefreshCw, Loader2, Plus, X, Edit2, Send } from 'lucide-react';
+import { AlertCircle, Camera, UploadCloud, RefreshCw, Loader2, Plus, X, Edit2, Send, LogIn, Settings as SettingsIcon } from 'lucide-react';
 
 interface CMStatusViewProps {
   settings: SystemSettings;
@@ -11,9 +11,11 @@ interface CMStatusViewProps {
   onNotifyLine?: (record: CMStatusRecord, isEdit: boolean) => void;
   onOpenCMJob?: (hospitalName: string, equipment: string, serialNumber: string, problem: string) => void;
   onTriggerPDF?: (job: any) => void;
+  onGoogleSignIn?: () => Promise<void>;
+  onNavigateToSettings?: () => void;
 }
 
-export default function CMStatusView({ settings, accessToken, onNotifyLine, onOpenCMJob }: CMStatusViewProps) {
+export default function CMStatusView({ settings, accessToken, onNotifyLine, onOpenCMJob, onGoogleSignIn, onNavigateToSettings }: CMStatusViewProps) {
   const targetSpreadsheetId = settings.pmSpreadsheetId || settings.spreadsheetId;
   const [records, setRecords] = useState<CMStatusRecord[]>([]);
   const [statusFilter, setStatusFilter] = useState<'All' | 'Repair request' | 'Pending' | 'In Progress Checking' | 'Waiting for replacement parts' | 'Waiting for Claim spare parts' | 'Submit a price offer' | 'Submit the invoice' | 'Closed'>('All');
@@ -88,11 +90,7 @@ export default function CMStatusView({ settings, accessToken, onNotifyLine, onOp
     try {
       let imageUrl = imagePreview || ''; // Use existing preview URL if available
       if (imageFile) {
-        // Upload image to Drive.
-        // We can create a folder "CM_Images" if it doesn't exist, but to be simple we upload directly to root or a fixed folder name.
-        // Let's just create a folder "CM_Images" and upload inside it.
-        const folderId = await createDriveFolder(accessToken, 'CM_Images');
-        const uploadRes = await uploadImageToDrive(accessToken, imageFile, folderId);
+        const uploadRes = await uploadImageToDrive(accessToken, imageFile, SMART_SERVICE_IMAGES_FOLDER_ID);
         imageUrl = uploadRes.webViewLink;
       }
 
@@ -298,6 +296,43 @@ export default function CMStatusView({ settings, accessToken, onNotifyLine, onOp
             </div>
             
             <form onSubmit={handleSubmit} className="p-4 space-y-4">
+              {error && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-rose-600" />
+                    <span className="leading-relaxed">{error}</span>
+                  </div>
+                  {(onNavigateToSettings || onGoogleSignIn) && (
+                    <div className="flex flex-wrap gap-2 pl-6">
+                      {onNavigateToSettings && (
+                        <button
+                          type="button"
+                          onClick={() => { setShowForm(false); onNavigateToSettings(); }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-xs cursor-pointer transition-colors"
+                        >
+                          <SettingsIcon className="w-3.5 h-3.5" />
+                          <span>ตั้งค่า Apps Script Bridge (ทำครั้งเดียว ไม่ต้อง Login Mail)</span>
+                        </button>
+                      )}
+                      {onGoogleSignIn && isBridgeToken(accessToken) && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              setError(null);
+                              await onGoogleSignIn();
+                            } catch {}
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded font-semibold text-xs cursor-pointer transition-colors"
+                        >
+                          <LogIn className="w-3.5 h-3.5" />
+                          <span>Sign In Google (ชั่วคราว)</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">Report Date (วันที่แจ้ง)</label>
@@ -377,10 +412,10 @@ export default function CMStatusView({ settings, accessToken, onNotifyLine, onOp
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Image Attachment (แนบรูปภาพ)</label>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Image Attachment (แนบรูปภาพ → SmartService_Images)</label>
                 <input type="file" accept="image/*" onChange={handleImageChange} ref={fileInputRef} className="hidden" />
-                <div className="flex items-center gap-4">
-                  <button type="button" onClick={() => fileInputRef.current?.click()} className="flex items-center gap-2 px-4 py-2 border border-slate-300 rounded text-sm hover:bg-slate-50 transition-colors">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="button" onClick={() => fileInputRef.current?.click()} className="flex items-center gap-2 px-4 py-2 border border-slate-300 rounded text-sm hover:bg-slate-50 transition-colors cursor-pointer">
                     <Camera className="w-4 h-4 text-slate-500" />
                     <span>Select Image</span>
                   </button>

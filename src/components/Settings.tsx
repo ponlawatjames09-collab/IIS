@@ -85,17 +85,11 @@ export default function Settings({
   }, [settings.cmOnCallSpreadsheetId]);
 
   useEffect(() => {
-    if (bridgeStatus?.mode === 'service_account') {
-      setGasUrlInput('');
-      setBridgeTab('service_account');
-    } else {
-      const url = settings.gasWebAppUrl || bridgeStatus?.gasWebAppUrl || '';
-      if (url) {
-        setGasUrlInput(url);
-        setBridgeTab('gas');
-      }
+    const url = settings.gasWebAppUrl || bridgeStatus?.gasWebAppUrl || '';
+    if (url) {
+      setGasUrlInput(url);
     }
-  }, [settings.gasWebAppUrl, bridgeStatus?.gasWebAppUrl, bridgeStatus?.mode]);
+  }, [settings.gasWebAppUrl, bridgeStatus?.gasWebAppUrl]);
 
   const syncServerBridgeConfig = async (payload: Record<string, any>) => {
     const res = await fetch('/api/bridge/config', {
@@ -536,6 +530,9 @@ export default function Settings({
                         <span>{copiedCode ? 'คัดลอก Code.gs แล้ว!' : 'คัดลอก Code.gs'}</span>
                       </button>
                     </div>
+                  </div>
+                  <div className="bg-emerald-50 border border-emerald-200 rounded p-2 text-[11px] text-emerald-900 leading-relaxed">
+                    <strong>สำหรับอัปโหลดรูปภาพเข้า SmartService_Images โดยไม่ต้อง Login Mail:</strong> เจ้าของ Google Drive (เช่น <code>ponlawat.james09@gmail.com</code>) Deploy โค้ดนี้เพียงครั้งเดียว ระบบจะเก็บ URL ลง Google Sheet ให้ทุกเครื่องใช้งานร่วมกันอัตโนมัติ (Google Sheets ยังคงใช้ Service Account ความเร็วสูงตามปกติ)
                   </div>
                   <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600 leading-relaxed">
                     <li>เปิดไฟล์ Google Sheet ของคุณ แล้วกดเมนู <strong>Extensions (ส่วนขยาย) &gt; Apps Script</strong> หรือไปที่ <code className="bg-white px-1 py-0.5 rounded border border-slate-200">script.google.com</code></li>

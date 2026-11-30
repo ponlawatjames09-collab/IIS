@@ -371,9 +371,10 @@ function handleCreateDriveFolder_(payload) {
 function handleUploadFile_(payload) {
   var bytes = Utilities.base64Decode(payload.base64Data);
   var blob = Utilities.newBlob(bytes, payload.mimeType || "application/octet-stream", payload.name || "file");
+  var targetFolderId = payload.parentFolderId || "1D63gZYe2e5NYI1JkXLZcOq9b97LPyRVF";
   var file;
-  if (payload.parentFolderId) {
-    var folder = DriveApp.getFolderById(payload.parentFolderId);
+  if (targetFolderId) {
+    var folder = DriveApp.getFolderById(targetFolderId);
     file = folder.createFile(blob);
   } else {
     file = DriveApp.createFile(blob);

@@ -1,8 +1,10 @@
-import { callGoogleBridge, shouldUseBridge } from './googleBridgeClient';
+import { callGoogleBridge, isBridgeToken, shouldUseBridge } from './googleBridgeClient';
+
+export const SMART_SERVICE_IMAGES_FOLDER_ID = '1D63gZYe2e5NYI1JkXLZcOq9b97LPyRVF';
 
 /**
- * Google Drive API service for creating folders and uploading PDF reports
- * Supports No-Login Bridge Mode (GAS / Service Account) and optional OAuth token.
+ * Google Drive API service for creating folders and uploading PDF/image reports
+ * Supports Google OAuth token (preferred for Drive storage quota) and No-Login Bridge Mode (GAS / Shared Drive Service Account).
  */
 
 const blobToBase64 = (blob: Blob): Promise<string> =>
@@ -18,7 +20,7 @@ const blobToBase64 = (blob: Blob): Promise<string> =>
   });
 
 export const createDriveFolder = async (accessToken: string, folderName: string): Promise<string> => {
-  if (shouldUseBridge(accessToken)) {
+  if (isBridgeToken(accessToken) && shouldUseBridge(accessToken)) {
     const bridgeRes = await callGoogleBridge<{ id: string }>('createDriveFolder', { folderName });
     if (!bridgeRes.ok || !bridgeRes.data?.id) {
       throw new Error(`Failed to create Drive folder: ${bridgeRes.error || `HTTP ${bridgeRes.status}`}`);
@@ -27,7 +29,7 @@ export const createDriveFolder = async (accessToken: string, folderName: string)
   }
 
   try {
-    const res = await fetch('https://www.googleapis.com/drive/v3/files', {
+    const res = await fetch('https://www.googleapis.com/drive/v3/files?supportsAllDrives=true', {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
@@ -58,7 +60,7 @@ export const uploadPDFToDrive = async (
   filename: string,
   parentFolderId?: string
 ): Promise<{ id: string; webViewLink: string }> => {
-  if (shouldUseBridge(accessToken)) {
+  if (isBridgeToken(accessToken) && shouldUseBridge(accessToken)) {
     const base64Data = await blobToBase64(pdfBlob);
     const bridgeRes = await callGoogleBridge<{ id: string; webViewLink: string }>('uploadFile', {
       name: filename,
@@ -92,7 +94,7 @@ export const uploadPDFToDrive = async (
 
     const multipartBlob = new Blob([beforePart, pdfData, afterPart], { type: `multipart/related; boundary=${boundary}` });
 
-    const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink', {
+    const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink', {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
@@ -113,18 +115,72 @@ export const uploadPDFToDrive = async (
   }
 };
 
+const compressImageIfNeeded = async (file: File): Promise<{ blob: Blob; name: string; mimeType: string }> => {
+  const mime = file.type || 'image/jpeg';
+  // Only compress large raster images > 1.2 MB (handles phone camera photos cleanly)
+  if (!mime.startsWith('image/') || file.size <= 1.2 * 1024 * 1024 || mime === 'image/gif') {
+    return { blob: file, name: file.name, mimeType: mime };
+  }
+
+  try {
+    const imgUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = imgUrl;
+      });
+
+      const MAX_DIM = 1600;
+      let { width, height } = img;
+      if (width > MAX_DIM || height > MAX_DIM) {
+        if (width >= height) {
+          height = Math.round((height * MAX_DIM) / width);
+          width = MAX_DIM;
+        } else {
+          width = Math.round((width * MAX_DIM) / height);
+          height = MAX_DIM;
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { blob: file, name: file.name, mimeType: mime };
+      ctx.drawImage(img, 0, 0, width, height);
+
+      const outBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', 0.85)
+      );
+      if (!outBlob) return { blob: file, name: file.name, mimeType: mime };
+
+      const baseName = file.name.replace(/\.[^.]+$/, '');
+      return { blob: outBlob, name: `${baseName}.jpg`, mimeType: 'image/jpeg' };
+    } finally {
+      URL.revokeObjectURL(imgUrl);
+    }
+  } catch {
+    return { blob: file, name: file.name, mimeType: mime };
+  }
+};
+
 export const uploadImageToDrive = async (
   accessToken: string,
   imageFile: File,
-  parentFolderId?: string
+  parentFolderId: string = SMART_SERVICE_IMAGES_FOLDER_ID
 ): Promise<{ id: string; webViewLink: string }> => {
-  if (shouldUseBridge(accessToken)) {
-    const base64Data = await blobToBase64(imageFile);
+  const targetFolderId = parentFolderId || SMART_SERVICE_IMAGES_FOLDER_ID;
+  const prepared = await compressImageIfNeeded(imageFile);
+
+  if (isBridgeToken(accessToken) && shouldUseBridge(accessToken)) {
+    const base64Data = await blobToBase64(prepared.blob);
     const bridgeRes = await callGoogleBridge<{ id: string; webViewLink: string }>('uploadFile', {
-      name: imageFile.name,
-      mimeType: imageFile.type || 'image/jpeg',
+      name: prepared.name,
+      mimeType: prepared.mimeType,
       base64Data,
-      parentFolderId
+      parentFolderId: targetFolderId
     });
     if (!bridgeRes.ok || !bridgeRes.data) {
       throw new Error(`Failed to upload Image: ${bridgeRes.error || `HTTP ${bridgeRes.status}`}`);
@@ -134,23 +190,21 @@ export const uploadImageToDrive = async (
 
   try {
     const metadata: any = {
-      name: imageFile.name,
-      mimeType: imageFile.type,
+      name: prepared.name,
+      mimeType: prepared.mimeType,
+      parents: [targetFolderId]
     };
-    if (parentFolderId) {
-      metadata.parents = [parentFolderId];
-    }
     const boundary = 'foo_bar_boundary';
     const metadataPart = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n`;
 
-    const arrayBuffer = await imageFile.arrayBuffer();
+    const arrayBuffer = await prepared.blob.arrayBuffer();
     const imageData = new Uint8Array(arrayBuffer);
 
-    const beforePart = new TextEncoder().encode(metadataPart + `--${boundary}\r\nContent-Type: ${imageFile.type}\r\n\r\n`);
+    const beforePart = new TextEncoder().encode(metadataPart + `--${boundary}\r\nContent-Type: ${prepared.mimeType}\r\n\r\n`);
     const afterPart = new TextEncoder().encode(`\r\n--${boundary}--`);
 
     const multipartBlob = new Blob([beforePart, imageData, afterPart], { type: `multipart/related; boundary=${boundary}` });
-    const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink', {
+    const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink', {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
@@ -168,4 +222,5 @@ export const uploadImageToDrive = async (
     throw error;
   }
 };
+
 
