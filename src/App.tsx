@@ -1254,7 +1254,8 @@ export default function App() {
               <PMScheduleView
                 settings={settings}
                 accessToken={effectiveToken}
-                yearlyJobs={jobs}
+                yearlyJobs={yearlyJobs.length > 0 ? yearlyJobs : jobs}
+                onRefreshYearlyJobs={loadYearlyJobs}
                 onOpenPMJob={handleOpenPMJob}
                 onNavigateToMap={() => setActiveTab('hospital-map')}
               />

@@ -9,11 +9,12 @@ interface PMScheduleViewProps {
   settings: SystemSettings;
   accessToken: string | null;
   yearlyJobs?: ServiceJob[];
+  onRefreshYearlyJobs?: () => Promise<void> | void;
   onOpenPMJob?: (hospitalName: string, model: string, sn: string, pmCycle: string, iteration: string, totalPMs?: string, product?: string) => void;
   onNavigateToMap?: () => void;
 }
 
-export default function PMScheduleView({ settings, accessToken, onOpenPMJob, yearlyJobs, onNavigateToMap }: PMScheduleViewProps) {
+export default function PMScheduleView({ settings, accessToken, onOpenPMJob, yearlyJobs, onRefreshYearlyJobs, onNavigateToMap }: PMScheduleViewProps) {
   const targetSpreadsheetId = settings.pmSpreadsheetId || settings.spreadsheetId;
   const [records, setRecords] = useState<PMScheduleItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -50,7 +51,10 @@ export default function PMScheduleView({ settings, accessToken, onOpenPMJob, yea
     setIsLoading(true);
     setError(null);
     try {
-      const scheduleData = await fetchPMScheduleRecords(targetSpreadsheetId, accessToken);
+      const [scheduleData] = await Promise.all([
+        fetchPMScheduleRecords(targetSpreadsheetId, accessToken),
+        onRefreshYearlyJobs ? Promise.resolve(onRefreshYearlyJobs()).catch(() => undefined) : Promise.resolve()
+      ]);
       setRecords(scheduleData);
     } catch (err: any) {
       if (err.message && err.message.includes('401')) { setError('Session expired. Please sign out and sign in again.'); } else { setError(err.message || 'Failed to load PM schedules.'); }
@@ -70,64 +74,135 @@ export default function PMScheduleView({ settings, accessToken, onOpenPMJob, yea
   const uniqueRegions = Array.from(new Set(records.map(r => r.region))).filter(Boolean).sort();
   const monthsOrder = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+  const parsePmCycle = (raw?: string): { month: string; year: string } | null => {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+
+    // Excel / Google Sheets serial date number (e.g. 46327 -> 2026-11-01)
+    if (/^\d{5}$/.test(s)) {
+      const serial = parseInt(s, 10);
+      if (serial > 40000 && serial < 70000) {
+        const d = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+        return { month: monthsOrder[d.getUTCMonth()], year: String(d.getUTCFullYear()) };
+      }
+    }
+
+    // MM/YYYY or M/YYYY (tolerate trailing typo digits like 08/20262)
+    const m1 = s.match(/^(\d{1,2})[\/\-](20\d{2})\d*$/);
+    if (m1) {
+      const mo = parseInt(m1[1], 10);
+      if (mo >= 1 && mo <= 12) return { month: monthsOrder[mo - 1], year: m1[2] };
+    }
+
+    // MM/YY or M/YY
+    const m2 = s.match(/^(\d{1,2})[\/\-](\d{2})$/);
+    if (m2) {
+      const mo = parseInt(m2[1], 10);
+      if (mo >= 1 && mo <= 12) return { month: monthsOrder[mo - 1], year: `20${m2[2]}` };
+    }
+
+    // MMM/YYYY or MMM YYYY (e.g. Nov/2026, Sep/2026)
+    const m3 = s.match(/^([a-zA-Z]{3,9})[\/\-\s]+(20\d{2}|\d{2})$/);
+    if (m3) {
+      const prefix = m3[1].slice(0, 3).toLowerCase();
+      const idx = monthsOrder.findIndex(x => x.toLowerCase() === prefix);
+      if (idx !== -1) {
+        const y = m3[2].length === 2 ? `20${m3[2]}` : m3[2];
+        return { month: monthsOrder[idx], year: y };
+      }
+    }
+
+    // YYYY-MM or YYYY-MM-DD
+    const m4 = s.match(/^(20\d{2})-(\d{1,2})(?:-\d{1,2})?$/);
+    if (m4) {
+      const mo = parseInt(m4[2], 10);
+      if (mo >= 1 && mo <= 12) return { month: monthsOrder[mo - 1], year: m4[1] };
+    }
+
+    return null;
+  };
+
+  const normalizeHospitalName = (name?: string): string =>
+    String(name || '')
+      .toLowerCase()
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\b\d{2,}-\d+[\d\-/]*\b/g, ' ')
+      .replace(/hospital|โรงพยาบาล/gi, ' ')
+      .replace(/r(?=[knt])/g, '')
+      .replace(/[^a-z0-9ก-๙]/g, '');
+
+  const isHospitalMatch = (jobHosp?: string, schedHosp?: string): boolean => {
+    const a = normalizeHospitalName(jobHosp);
+    const b = normalizeHospitalName(schedHosp);
+    if (!a || !b) return false;
+    return a === b || a.includes(b) || b.includes(a);
+  };
+
+  const isSnMatch = (jobSn?: string, schedSn?: string): boolean => {
+    const a = String(jobSn || '').replace(/\s+/g, '').toLowerCase();
+    const b = String(schedSn || '').replace(/\s+/g, '').toLowerCase();
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const tailA = a.split('/').pop() || '';
+    const tailB = b.split('/').pop() || '';
+    return (tailA.length >= 4 && tailA === b) || (tailB.length >= 4 && tailB === a);
+  };
+
   const isJobOpened = (r: PMScheduleItem) => {
     if (!yearlyJobs || yearlyJobs.length === 0) return false;
-    
-    // Map month names to numbers for PM Cycle matching
-    const monthNumMap: Record<string, string> = {
-      'Jan': '01', 'Feb': '02', 'Mar': '03', 'Apr': '04', 'May': '05', 'Jun': '06',
-      'Jul': '07', 'Aug': '08', 'Sep': '09', 'Oct': '10', 'Nov': '11', 'Dec': '12'
-    };
-    
-    const rMonthNum = monthNumMap[r.month] || '01';
-    const expectedPmCycle = `${rMonthNum}/${r.year}`;
 
     return yearlyJobs.some(job => {
-      const type = job.jobType ? job.jobType.trim().toUpperCase() : '';
-      if (!type.includes('PM') && type !== 'IB') return false; // Match any jobType containing 'PM' like 'PM(Contract) 2/3'
-      
-      if (!job.serialNumber || !r.sn) return false;
-      
-      const snMatch = job.serialNumber.replace(/\s+/g, '').toLowerCase() === r.sn.replace(/\s+/g, '').toLowerCase();
-      if (!snMatch) return false;
-      
-      const hospitalMatch = (job.hospitalName || '').trim().toLowerCase() === (r.hospitalName || '').trim().toLowerCase();
-      if (!hospitalMatch) return false;
+      if ((job.jobStatus || '').toLowerCase().includes('cancel')) return false;
 
-      // Check if pmCycle matches the expected month/year of the PM schedule
-            if (job.pmCycle) {
-        const cycle = job.pmCycle.trim();
-        const noZeroMonth = parseInt(rMonthNum, 10).toString();
-        const shortYear = r.year.length === 4 ? r.year.substring(2) : r.year;
-        
-        if (cycle === expectedPmCycle || 
-            cycle === `${noZeroMonth}/${r.year}` || 
-            cycle === `${rMonthNum}/${shortYear}` ||
-            cycle === `${noZeroMonth}/${shortYear}`) {
+      const rawType = (job.jobType || '').trim().toUpperCase();
+      if (!rawType.includes('PM') && rawType !== 'IB') return false;
+
+      const hasJobSn = Boolean(job.serialNumber && job.serialNumber.trim() && job.serialNumber.trim() !== '-');
+      const hasSchedSn = Boolean(r.sn && r.sn.trim() && r.sn.trim() !== '-');
+      if (hasJobSn && hasSchedSn) {
+        if (!isSnMatch(job.serialNumber, r.sn)) return false;
+      } else if (!isHospitalMatch(job.hospitalName, r.hospitalName)) {
+        return false;
+      }
+
+      if (!isHospitalMatch(job.hospitalName, r.hospitalName)) return false;
+
+      const parsedCycle = parsePmCycle(job.pmCycle);
+      if (parsedCycle && parsedCycle.month === r.month && parsedCycle.year === r.year) {
+        return true;
+      }
+
+      // Also match when PM iteration (from Job Type like "PM 6/6" or job.pmTimesTotal) matches within the same year
+      const iterSource = job.pmTimesTotal || job.jobType || '';
+      const iterMatch = String(iterSource).match(/(\d+)\s*\/\s*(\d+)/);
+      if (iterMatch && parsedCycle && parsedCycle.year === r.year) {
+        const jobIter = parseInt(iterMatch[1], 10);
+        const schedIter = parseInt(String(r.iteration || '').trim(), 10);
+        if (!isNaN(jobIter) && !isNaN(schedIter) && jobIter === schedIter) {
           return true;
         }
       }
-      
+
       return false;
     });
   };
 
-  const filteredRecords = records.filter(r => {
-    if (filterYear !== 'All' && r.year !== filterYear) return false;
-    if (filterMonth !== 'All' && r.month !== filterMonth) return false;
-    if (filterEquipment !== 'All') {
-      if (filterEquipment === 'C-Arm' && r.equipmentCategory !== 'C-Arm') return false;
-      if (filterEquipment === 'Ultrasound' && r.equipmentCategory !== 'Ultrasound') return false;
-    }
-    if (filterContract !== 'All' && r.warrantyType !== filterContract) return false;
-    if (filterRegion !== 'All' && r.region !== filterRegion) return false;
-    if (searchHospital && !r.hospitalName.toLowerCase().includes(searchHospital.toLowerCase())) return false;
-    
-    // Hide opened PMs
-    if (isJobOpened(r)) return false;
+  const scheduledBaseRecords = React.useMemo(() => {
+    return records.filter(r => {
+      if (filterYear !== 'All' && r.year !== filterYear) return false;
+      if (filterMonth !== 'All' && r.month !== filterMonth) return false;
+      if (filterEquipment !== 'All') {
+        if (filterEquipment === 'C-Arm' && r.equipmentCategory !== 'C-Arm') return false;
+        if (filterEquipment === 'Ultrasound' && r.equipmentCategory !== 'Ultrasound') return false;
+      }
+      if (filterContract !== 'All' && r.warrantyType !== filterContract) return false;
+      if (filterRegion !== 'All' && r.region !== filterRegion) return false;
+      if (searchHospital && !r.hospitalName.toLowerCase().includes(searchHospital.toLowerCase())) return false;
+      return true;
+    });
+  }, [records, filterYear, filterMonth, filterEquipment, filterContract, filterRegion, searchHospital]);
 
-    return true;
-  });
+  const filteredRecords = scheduledBaseRecords.filter(r => !isJobOpened(r));
 
   
   const hospitalProgress = React.useMemo(() => {
@@ -165,12 +240,7 @@ export default function PMScheduleView({ settings, accessToken, onOpenPMJob, yea
     });
   }, [records, yearlyJobs, filterYear, filterMonth, filterEquipment, filterContract, filterRegion, searchHospital]);
 
-  const chartData = monthsOrder.map(month => {
-    // If the user selected a specific month and year, we should just show the distribution for the selected year and month,
-    // but typically a chart shows all months. If year is selected, we group by month for that year.
-    // If we filtered out all other months, the chart will only have one bar.
-    // To make the chart more useful, we'll calculate chart data based on the records filtered by year, equipment, contract and search,
-    // BUT ignoring the month filter so the chart always shows the full year's distribution.
+  const chartData = React.useMemo(() => {
     const recordsForChart = records.filter(r => {
       if (filterYear !== 'All' && r.year !== filterYear) return false;
       if (filterEquipment !== 'All') {
@@ -180,20 +250,22 @@ export default function PMScheduleView({ settings, accessToken, onOpenPMJob, yea
       if (filterContract !== 'All' && r.warrantyType !== filterContract) return false;
       if (filterRegion !== 'All' && r.region !== filterRegion) return false;
       if (searchHospital && !r.hospitalName.toLowerCase().includes(searchHospital.toLowerCase())) return false;
-      
-      // Hide opened PMs from chart as well to show remaining PMs
+
+      // Hide opened PMs from chart to show true remaining PMs across all 12 months
       if (isJobOpened(r)) return false;
-      
+
       return true;
     });
 
-    const monthRecords = recordsForChart.filter(r => r.month === month);
-    return {
-      name: month,
-      'C-Arm': monthRecords.filter(r => r.equipmentCategory === 'C-Arm').length,
-      'Ultrasound': monthRecords.filter(r => r.equipmentCategory === 'Ultrasound').length,
-    };
-  });
+    return monthsOrder.map(month => {
+      const monthRecords = recordsForChart.filter(r => r.month === month);
+      return {
+        name: month,
+        'C-Arm': monthRecords.filter(r => r.equipmentCategory === 'C-Arm').length,
+        'Ultrasound': monthRecords.filter(r => r.equipmentCategory === 'Ultrasound').length,
+      };
+    });
+  }, [records, yearlyJobs, filterYear, filterEquipment, filterContract, filterRegion, searchHospital]);
 
   return (
     <div className="flex flex-col h-full bg-slate-50 relative rounded-lg border border-slate-200 overflow-hidden shadow-sm">
@@ -373,39 +445,182 @@ export default function PMScheduleView({ settings, accessToken, onOpenPMJob, yea
             <Loader2 className="w-8 h-8 animate-spin text-blue-500 mb-4" />
             <p className="text-sm text-slate-500 font-medium">Extracting PM schedules from sheets...</p>
           </div>
-        ) : filteredRecords.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-40 bg-white border border-slate-200 border-dashed rounded-lg text-slate-400">
-            <FileSpreadsheet className="w-10 h-10 mb-3 opacity-20" />
-            <p className="text-sm font-medium">No PM records found for the selected filters.</p>
-          </div>
         ) : (
           <div className="flex flex-col gap-4">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 shrink-0">
-              <div className="bg-white border border-slate-200 rounded p-4 shadow-sm">
-                <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-1">Total PM Due</p>
-                <div className="flex items-end gap-2">
-                  <span className="text-3xl font-bold text-blue-700 leading-none">{filteredRecords.length}</span>
-                  <span className="text-xs font-semibold text-slate-400 mb-1">Machines</span>
-                </div>
-              </div>
-              <div className="bg-white border border-slate-200 rounded p-4 shadow-sm">
-                <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-1">C-Arm Contract</p>
-                <div className="flex items-end gap-2">
-                  <span className="text-2xl font-bold text-indigo-700 leading-none">
-                    {filteredRecords.filter(r => r.equipmentCategory === 'C-Arm').length}
-                  </span>
-                  <span className="text-xs font-semibold text-slate-400 mb-1">Machines</span>
-                </div>
-              </div>
-              <div className="bg-white border border-slate-200 rounded p-4 shadow-sm">
-                <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-1">Ultrasound Contract</p>
-                <div className="flex items-end gap-2">
-                  <span className="text-2xl font-bold text-teal-700 leading-none">
-                    {filteredRecords.filter(r => r.equipmentCategory === 'Ultrasound').length}
-                  </span>
-                  <span className="text-xs font-semibold text-slate-400 mb-1">Machines</span>
-                </div>
-              </div>
+              {(() => {
+                const isWarranty = (r: PMScheduleItem) =>
+                  r.sheetName === 'IIS All PM C-Arm' || r.sheetName === 'IIS All PM Ultrasound';
+                const isContract = (r: PMScheduleItem) =>
+                  r.sheetName === 'PM Contract C-Arm' || r.sheetName === 'PM Contract Ultrasound';
+
+                const totalAll = scheduledBaseRecords.length;
+                const remAll = filteredRecords.length;
+                const doneAll = Math.max(0, totalAll - remAll);
+                const pctAll = totalAll > 0 ? Math.round((doneAll / totalAll) * 100) : 0;
+
+                const totalWarranty = scheduledBaseRecords.filter(isWarranty).length;
+                const remWarranty = filteredRecords.filter(isWarranty).length;
+                const doneWarranty = Math.max(0, totalWarranty - remWarranty);
+
+                const totalContract = scheduledBaseRecords.filter(isContract).length;
+                const remContract = filteredRecords.filter(isContract).length;
+                const doneContract = Math.max(0, totalContract - remContract);
+
+                return (
+                  <div className="bg-white border border-slate-200 rounded p-4 shadow-sm">
+                    <div className="flex items-center justify-between mb-1">
+                      <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Total PM (คงเหลือ / ทั้งหมด)</p>
+                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">{pctAll}% Done</span>
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <span className="text-3xl font-bold text-blue-700 leading-none">{remAll}</span>
+                      <span className="text-base font-bold text-slate-400 leading-none mb-0.5">/ {totalAll}</span>
+                      <span className="text-xs font-semibold text-slate-400 mb-0.5">Machines</span>
+                    </div>
+                    <div className="mt-2.5 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div className="h-full bg-blue-600 rounded-full transition-all" style={{ width: `${pctAll}%` }} />
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1.5">
+                      คงเหลือ <strong className="text-blue-700">{remAll}</strong> • ทำแล้ว <strong className="text-emerald-700">{doneAll}</strong> จากทั้งหมด <strong>{totalAll}</strong> เครื่อง
+                    </p>
+                    <div className="grid grid-cols-2 gap-2 mt-2.5 pt-2.5 border-t border-slate-100">
+                      <div className="bg-amber-50/70 border border-amber-200/80 rounded px-2.5 py-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wide text-amber-800">Warranty</div>
+                        <div className="flex items-baseline gap-1 mt-0.5">
+                          <span className="text-base font-bold text-amber-700 leading-none">{remWarranty}</span>
+                          <span className="text-xs font-semibold text-slate-400">/ {totalWarranty}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          ทำแล้ว <strong className="text-emerald-700">{doneWarranty}</strong>
+                        </div>
+                      </div>
+                      <div className="bg-violet-50/70 border border-violet-200/80 rounded px-2.5 py-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wide text-violet-800">Contract</div>
+                        <div className="flex items-baseline gap-1 mt-0.5">
+                          <span className="text-base font-bold text-violet-700 leading-none">{remContract}</span>
+                          <span className="text-xs font-semibold text-slate-400">/ {totalContract}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          ทำแล้ว <strong className="text-emerald-700">{doneContract}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+              {(() => {
+                const totalCArm = scheduledBaseRecords.filter(r => r.equipmentCategory === 'C-Arm').length;
+                const remCArm = filteredRecords.filter(r => r.equipmentCategory === 'C-Arm').length;
+                const doneCArm = Math.max(0, totalCArm - remCArm);
+                const pctCArm = totalCArm > 0 ? Math.round((doneCArm / totalCArm) * 100) : 0;
+
+                const totalCArmWarranty = scheduledBaseRecords.filter(r => r.sheetName === 'IIS All PM C-Arm').length;
+                const remCArmWarranty = filteredRecords.filter(r => r.sheetName === 'IIS All PM C-Arm').length;
+                const doneCArmWarranty = Math.max(0, totalCArmWarranty - remCArmWarranty);
+
+                const totalCArmContract = scheduledBaseRecords.filter(r => r.sheetName === 'PM Contract C-Arm').length;
+                const remCArmContract = filteredRecords.filter(r => r.sheetName === 'PM Contract C-Arm').length;
+                const doneCArmContract = Math.max(0, totalCArmContract - remCArmContract);
+
+                return (
+                  <div className="bg-white border border-slate-200 rounded p-4 shadow-sm">
+                    <div className="flex items-center justify-between mb-1">
+                      <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">C-Arm (คงเหลือ / ทั้งหมด)</p>
+                      <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">{pctCArm}% Done</span>
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <span className="text-3xl font-bold text-indigo-700 leading-none">{remCArm}</span>
+                      <span className="text-base font-bold text-slate-400 leading-none mb-0.5">/ {totalCArm}</span>
+                      <span className="text-xs font-semibold text-slate-400 mb-0.5">Machines</span>
+                    </div>
+                    <div className="mt-2.5 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div className="h-full bg-indigo-600 rounded-full transition-all" style={{ width: `${pctCArm}%` }} />
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1.5">
+                      คงเหลือ <strong className="text-indigo-700">{remCArm}</strong> • ทำแล้ว <strong className="text-emerald-700">{doneCArm}</strong> จากทั้งหมด <strong>{totalCArm}</strong> เครื่อง
+                    </p>
+                    <div className="grid grid-cols-2 gap-2 mt-2.5 pt-2.5 border-t border-slate-100">
+                      <div className="bg-amber-50/70 border border-amber-200/80 rounded px-2.5 py-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wide text-amber-800">Warranty</div>
+                        <div className="flex items-baseline gap-1 mt-0.5">
+                          <span className="text-base font-bold text-amber-700 leading-none">{remCArmWarranty}</span>
+                          <span className="text-xs font-semibold text-slate-400">/ {totalCArmWarranty}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          ทำแล้ว <strong className="text-emerald-700">{doneCArmWarranty}</strong>
+                        </div>
+                      </div>
+                      <div className="bg-violet-50/70 border border-violet-200/80 rounded px-2.5 py-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wide text-violet-800">Contract</div>
+                        <div className="flex items-baseline gap-1 mt-0.5">
+                          <span className="text-base font-bold text-violet-700 leading-none">{remCArmContract}</span>
+                          <span className="text-xs font-semibold text-slate-400">/ {totalCArmContract}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          ทำแล้ว <strong className="text-emerald-700">{doneCArmContract}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+              {(() => {
+                const totalUS = scheduledBaseRecords.filter(r => r.equipmentCategory === 'Ultrasound').length;
+                const remUS = filteredRecords.filter(r => r.equipmentCategory === 'Ultrasound').length;
+                const doneUS = Math.max(0, totalUS - remUS);
+                const pctUS = totalUS > 0 ? Math.round((doneUS / totalUS) * 100) : 0;
+
+                const totalUSWarranty = scheduledBaseRecords.filter(r => r.sheetName === 'IIS All PM Ultrasound').length;
+                const remUSWarranty = filteredRecords.filter(r => r.sheetName === 'IIS All PM Ultrasound').length;
+                const doneUSWarranty = Math.max(0, totalUSWarranty - remUSWarranty);
+
+                const totalUSContract = scheduledBaseRecords.filter(r => r.sheetName === 'PM Contract Ultrasound').length;
+                const remUSContract = filteredRecords.filter(r => r.sheetName === 'PM Contract Ultrasound').length;
+                const doneUSContract = Math.max(0, totalUSContract - remUSContract);
+
+                return (
+                  <div className="bg-white border border-slate-200 rounded p-4 shadow-sm">
+                    <div className="flex items-center justify-between mb-1">
+                      <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Ultrasound (คงเหลือ / ทั้งหมด)</p>
+                      <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded">{pctUS}% Done</span>
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <span className="text-3xl font-bold text-teal-700 leading-none">{remUS}</span>
+                      <span className="text-base font-bold text-slate-400 leading-none mb-0.5">/ {totalUS}</span>
+                      <span className="text-xs font-semibold text-slate-400 mb-0.5">Machines</span>
+                    </div>
+                    <div className="mt-2.5 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div className="h-full bg-teal-600 rounded-full transition-all" style={{ width: `${pctUS}%` }} />
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1.5">
+                      คงเหลือ <strong className="text-teal-700">{remUS}</strong> • ทำแล้ว <strong className="text-emerald-700">{doneUS}</strong> จากทั้งหมด <strong>{totalUS}</strong> เครื่อง
+                    </p>
+                    <div className="grid grid-cols-2 gap-2 mt-2.5 pt-2.5 border-t border-slate-100">
+                      <div className="bg-amber-50/70 border border-amber-200/80 rounded px-2.5 py-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wide text-amber-800">Warranty</div>
+                        <div className="flex items-baseline gap-1 mt-0.5">
+                          <span className="text-base font-bold text-amber-700 leading-none">{remUSWarranty}</span>
+                          <span className="text-xs font-semibold text-slate-400">/ {totalUSWarranty}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          ทำแล้ว <strong className="text-emerald-700">{doneUSWarranty}</strong>
+                        </div>
+                      </div>
+                      <div className="bg-violet-50/70 border border-violet-200/80 rounded px-2.5 py-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wide text-violet-800">Contract</div>
+                        <div className="flex items-baseline gap-1 mt-0.5">
+                          <span className="text-base font-bold text-violet-700 leading-none">{remUSContract}</span>
+                          <span className="text-xs font-semibold text-slate-400">/ {totalUSContract}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          ทำแล้ว <strong className="text-emerald-700">{doneUSContract}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 shrink-0">
@@ -453,7 +668,12 @@ export default function PMScheduleView({ settings, accessToken, onOpenPMJob, yea
               </div>
             </div>
 
-            {displayMode === 'list' ? (
+            {filteredRecords.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-40 bg-white border border-slate-200 border-dashed rounded-lg text-slate-400">
+                <FileSpreadsheet className="w-10 h-10 mb-3 opacity-20" />
+                <p className="text-sm font-medium">No remaining PM records found for the selected filters.</p>
+              </div>
+            ) : displayMode === 'list' ? (
             <div className="bg-white border border-slate-200 rounded shadow-sm overflow-hidden flex-1 flex flex-col min-h-[300px]">
               <div className="overflow-x-auto flex-1">
                 <table className="w-full text-left border-collapse whitespace-nowrap">

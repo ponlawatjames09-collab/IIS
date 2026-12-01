@@ -469,7 +469,9 @@ export const fetchYearlyJobs = async (
   const metaData = await sheetsGetMeta(spreadsheetId, accessToken);
   const existingSheetTitles = (metaData.sheets || []).map((s: any) => s.properties.title);
 
-  const validMonths = MONTHS.filter(m => existingSheetTitles.includes(m));
+  const validMonths = existingSheetTitles.filter((title: string) =>
+    MONTHS.includes(title) || /^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{4}$/i.test(String(title || '').trim())
+  );
   if (validMonths.length === 0) return [];
 
   const ranges = validMonths.map(m => `${m}!A2:BC`);
