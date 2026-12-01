@@ -73,6 +73,7 @@ export interface SystemSettings {
 }
 
 export interface CMStatusRecord {
+  dateTime?: string;
   hospital: string;
   namecontract: string;
   phonecontract: string;

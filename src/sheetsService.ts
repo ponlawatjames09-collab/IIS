@@ -990,65 +990,107 @@ export const fetchPMScheduleRecords = async (
 
 
 /**
- * Fetches CMOnCall records from DATABASE TARGET USER sheet.
+ * Fetches CM Record Warranty records from All QR Code Service ('CM Record Warranty' A:N).
  */
 export const fetchCMOnCallRecords = async (
   spreadsheetId: string,
   accessToken: string
 ): Promise<import('./types').CMStatusRecord[]> => {
-  const res = await sheetsGetValues(spreadsheetId, "'CM Record Warranty'!A2:M", accessToken);
+  const res = await sheetsGetValues(spreadsheetId, "'CM Record Warranty'!A1:Z", accessToken);
   if (!res.ok) {
     if (res.status === 400 || res.status === 404) {
       let tabs: string[] = [];
       try { tabs = await fetchSpreadsheetTabs(spreadsheetId, accessToken); } catch {}
       throw new Error("Tab 'CM Record Warranty' not found. Available tabs in this sheet are: " + tabs.join(", ") + (res.error ? `. Details: ${res.error}` : ''));
     }
-    throw new Error(`Failed to fetch CMOnCall records. ${res.error || `Code: ${res.status}`}`);
+    throw new Error(`Failed to fetch CM Record Warranty records. ${res.error || `Code: ${res.status}`}`);
   }
-  if (!res.values || res.values.length === 0) {
+  if (!res.values || res.values.length <= 1) {
     return [];
   }
-  return res.values.map((row: any[], index: number) => ({
-    hospital: row[0] ? String(row[0]) : '',
-    namecontract: row[1] ? String(row[1]) : '',
-    phonecontract: row[2] ? String(row[2]) : '',
-    equipment: row[3] ? String(row[3]) : '',
-    problem: row[4] ? String(row[4]) : '',
-    image: row[5] ? String(row[5]) : '',
-    status: row[6] ? String(row[6]) : 'Pending',
-    warranty: row[7] ? String(row[7]) : '',
-    reportDate: row[8] ? String(row[8]) : '',
-    engineer: row[9] ? String(row[9]) : '',
-    serialNumber: row[10] ? String(row[10]) : '',
-    ibDate: row[11] ? String(row[11]) : '',
-    expiryDate: row[12] ? String(row[12]) : '',
-    rowIndex: index + 2,
-  }));
+
+  const headerRow = (res.values[0] || []).map((h: any) =>
+    String(h || '').trim().toLowerCase().replace(/[\s_/-]+/g, '')
+  );
+  const findCol = (aliases: string[], fallbackIdx: number) => {
+    for (const alias of aliases) {
+      const idx = headerRow.indexOf(alias);
+      if (idx !== -1) return idx;
+    }
+    return fallbackIdx;
+  };
+
+  const colDateTime = findCol(['datetime'], 0);
+  const colHospital = findCol(['hospital'], 1);
+  const colContactName = findCol(['contactname', 'namecontract'], 2);
+  const colContactPhone = findCol(['contactphone', 'phonecontract', 'phone'], 3);
+  const colEquipment = findCol(['equipment'], 4);
+  const colSerial = findCol(['serialnumber', 'sn', 'serial'], 5);
+  const colIbDate = findCol(['ibdate'], 6);
+  const colExpiryDate = findCol(['expirydate'], 7);
+  const colProblem = findCol(['problem'], 8);
+  const colReportDate = findCol(['reportdate'], 9);
+  const colEngineer = findCol(['engineer'], 10);
+  const colImage = findCol(['imageurl', 'image'], 11);
+  const colWarranty = findCol(['warranty'], 12);
+  const colStatus = findCol(['status'], 13);
+
+  const records: import('./types').CMStatusRecord[] = [];
+  for (let i = 1; i < res.values.length; i++) {
+    const row = res.values[i] || [];
+    const hasAnyValue = row.some((cell: any) => String(cell ?? '').trim() !== '');
+    if (!hasAnyValue) continue;
+
+    const cell = (idx: number) => (row[idx] !== undefined && row[idx] !== null ? String(row[idx]).trim() : '');
+    records.push({
+      dateTime: cell(colDateTime),
+      hospital: cell(colHospital),
+      namecontract: cell(colContactName),
+      phonecontract: cell(colContactPhone),
+      equipment: cell(colEquipment),
+      serialNumber: cell(colSerial),
+      ibDate: cell(colIbDate),
+      expiryDate: cell(colExpiryDate),
+      problem: cell(colProblem),
+      reportDate: cell(colReportDate),
+      engineer: cell(colEngineer),
+      image: cell(colImage),
+      warranty: cell(colWarranty),
+      status: cell(colStatus) || 'Repair request',
+      rowIndex: i + 1,
+    });
+  }
+  return records;
 };
 
 /**
- * Appends a CMOnCall record to DATABASE TARGET USER sheet.
+ * Appends a CM Record Warranty row following sheet columns A:N.
  */
 export const appendCMOnCallRecord = async (
   spreadsheetId: string,
   accessToken: string,
   record: import('./types').CMStatusRecord
 ): Promise<void> => {
+  const dateTimeStr =
+    record.dateTime ||
+    new Date().toLocaleString('en-GB', { timeZone: 'Asia/Bangkok', hour12: false });
+
   const values = [
     [
-      record.hospital,
-      record.namecontract,
-      record.phonecontract,
-      record.equipment,
-      record.problem,
-      record.image,
-      record.status || 'Repair request',
-      record.warranty,
-      record.reportDate,
-      record.engineer,
-      record.serialNumber,
+      dateTimeStr,
+      record.hospital || '',
+      record.namecontract || '',
+      record.phonecontract || '',
+      record.equipment || '',
+      record.serialNumber || '',
       record.ibDate || '',
-      record.expiryDate || ''
+      record.expiryDate || '',
+      record.problem || '',
+      record.reportDate || '',
+      record.engineer || '',
+      record.image || '',
+      record.warranty || '',
+      record.status || 'Repair request'
     ]
   ];
 
@@ -1058,20 +1100,20 @@ export const appendCMOnCallRecord = async (
     if (createSheetRes.ok) {
       await sheetsUpdateValues(
         spreadsheetId,
-        "'CM Record Warranty'!A1:M1",
-        [["Hospital", "Contact Name", "Contact Phone", "Equipment", "Problem", "Image URL", "Status", "Warranty", "Report Date", "Engineer", "Serial Number", "IB Date", "Expiry Date"]],
+        "'CM Record Warranty'!A1:N1",
+        [["Date/Time", "Hospital", "Contact Name", "ContactPhone", "Equipment", "Serial Number", "IB Date", "Expiry Date", "Problem", "Report Date", "Engineer", "Image URL", "Warranty", "Status"]],
         accessToken
       );
       res = await sheetsAppendValues(spreadsheetId, "'CM Record Warranty'!A1", values, accessToken);
     }
   }
   if (!res.ok) {
-    throw new Error(`Failed to append CMOnCall record. ${res.error || `Code: ${res.status}`}`);
+    throw new Error(`Failed to append CM Record Warranty row. ${res.error || `Code: ${res.status}`}`);
   }
 };
 
 /**
- * Updates an existing CMOnCall record.
+ * Updates an existing CM Record Warranty row (columns A:N).
  */
 export const updateCMOnCallRecord = async (
   spreadsheetId: string,
@@ -1079,26 +1121,31 @@ export const updateCMOnCallRecord = async (
   rowIndex: number,
   record: import("./types").CMStatusRecord
 ): Promise<void> => {
+  const dateTimeStr =
+    record.dateTime ||
+    new Date().toLocaleString('en-GB', { timeZone: 'Asia/Bangkok', hour12: false });
+
   const values = [
     [
-      record.hospital,
-      record.namecontract,
-      record.phonecontract,
-      record.equipment,
-      record.problem,
-      record.image,
-      record.status,
-      record.warranty,
-      record.reportDate,
-      record.engineer,
-      record.serialNumber,
+      dateTimeStr,
+      record.hospital || '',
+      record.namecontract || '',
+      record.phonecontract || '',
+      record.equipment || '',
+      record.serialNumber || '',
       record.ibDate || '',
-      record.expiryDate || ''
+      record.expiryDate || '',
+      record.problem || '',
+      record.reportDate || '',
+      record.engineer || '',
+      record.image || '',
+      record.warranty || '',
+      record.status || 'Repair request'
     ]
   ];
-  const res = await sheetsUpdateValues(spreadsheetId, `'CM Record Warranty'!A${rowIndex}:M${rowIndex}`, values, accessToken);
+  const res = await sheetsUpdateValues(spreadsheetId, `'CM Record Warranty'!A${rowIndex}:N${rowIndex}`, values, accessToken);
   if (!res.ok) {
-    throw new Error(`Failed to update CMOnCall record. ${res.error || `Code: ${res.status}`}`);
+    throw new Error(`Failed to update CM Record Warranty row. ${res.error || `Code: ${res.status}`}`);
   }
 };
 

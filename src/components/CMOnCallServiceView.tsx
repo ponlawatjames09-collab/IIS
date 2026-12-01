@@ -29,6 +29,7 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [formData, setFormData] = useState({
+    dateTime: '',
     hospital: '',
     namecontract: '',
     phonecontract: '',
@@ -44,6 +45,33 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
   });
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+
+  const parseFlexDate = (raw?: string): Date | null => {
+    if (!raw) return null;
+    const s = String(raw).trim();
+    if (!s) return null;
+    const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (dmy) {
+      let yr = parseInt(dmy[3], 10);
+      if (yr > 2400) yr -= 543;
+      return new Date(yr, parseInt(dmy[2], 10) - 1, parseInt(dmy[1], 10));
+    }
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? null : d;
+  };
+
+  const toInputDate = (raw?: string): string => {
+    if (!raw) return '';
+    const s = String(raw).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (dmy) {
+      let yr = parseInt(dmy[3], 10);
+      if (yr > 2400) yr -= 543;
+      return `${yr}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    }
+    return '';
+  };
 
   const loadRecords = async () => {
     if (!targetSpreadsheetId || !accessToken) return;
@@ -100,6 +128,7 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
       }
 
       const newRecord: CMStatusRecord = {
+        dateTime: formData.dateTime || undefined,
         hospital: formData.hospital,
         namecontract: formData.namecontract,
         phonecontract: formData.phonecontract,
@@ -129,6 +158,7 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
       setShowForm(false);
       setEditRowIndex(null);
       setFormData({
+        dateTime: '',
         hospital: '',
         namecontract: '',
         phonecontract: '',
@@ -139,6 +169,8 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
         reportDate: new Date().toISOString().split('T')[0],
         engineer: '',
         serialNumber: '',
+        ibDate: '',
+        expiryDate: '',
       });
       setImageFile(null);
       setImagePreview(null);
@@ -162,9 +194,8 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
     }
     
     if (dateRange.start || dateRange.end) {
-      if (!r.reportDate) return false;
-      const recDate = new Date(r.reportDate);
-      if (isNaN(recDate.getTime())) return false;
+      const recDate = parseFlexDate(r.reportDate || r.dateTime);
+      if (!recDate) return false;
       
       const startDate = dateRange.start ? new Date(dateRange.start) : null;
       const endDate = dateRange.end ? new Date(dateRange.end) : null;
@@ -180,13 +211,14 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
     
     return true;
   }).sort((a, b) => {
-    const dateA = new Date(a.reportDate || 0).getTime();
-    const dateB = new Date(b.reportDate || 0).getTime();
+    const dateA = (parseFlexDate(a.reportDate || a.dateTime)?.getTime()) || 0;
+    const dateB = (parseFlexDate(b.reportDate || b.dateTime)?.getTime()) || 0;
     return dateB - dateA;
   });
 
   const handleEditRecord = (record: CMStatusRecord) => {
     setFormData({
+      dateTime: record.dateTime || '',
       hospital: record.hospital || '',
       namecontract: record.namecontract || '',
       phonecontract: record.phonecontract || '',
@@ -194,11 +226,11 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
       problem: record.problem || '',
       status: record.status || 'Repair request',
       warranty: record.warranty || 'Warranty',
-      reportDate: record.reportDate || new Date().toISOString().split('T')[0],
+      reportDate: toInputDate(record.reportDate) || new Date().toISOString().split('T')[0],
       engineer: record.engineer || '',
       serialNumber: record.serialNumber || '',
-      ibDate: record.ibDate || '',
-      expiryDate: record.expiryDate || ''
+      ibDate: toInputDate(record.ibDate),
+      expiryDate: toInputDate(record.expiryDate)
     });
     setEditRowIndex(record.rowIndex || null);
     setImagePreview(record.image || null);
@@ -478,7 +510,7 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
                 <div className="flex-1 p-4">
                   <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
                     <div className="flex-1">
-                      <div className="flex items-center gap-2 mb-1">
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
                         <h3 className="font-bold text-slate-800 text-base">{r.hospital || 'Unknown Hospital'}</h3>
                         <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider shrink-0 ${
                           (r.status || 'Repair request') === 'Repair request' ? 'bg-purple-100 text-purple-700' :
@@ -493,6 +525,9 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
                         }`}>
                           {r.status || 'Repair request'}
                         </span>
+                        {r.dateTime && (
+                          <span className="text-[11px] text-slate-400 font-medium ml-auto">{r.dateTime}</span>
+                        )}
                       </div>
                       <p className="text-sm text-blue-600 font-medium mb-3">
                         {r.equipment || 'No equipment'} {r.serialNumber && <span className="text-slate-500 font-normal">({r.serialNumber})</span>}
@@ -517,7 +552,6 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
                             <p className="text-sm font-semibold text-slate-800">{r.warranty}</p>
                           </div>
                         )}
-                        
                         {r.ibDate && (
                           <div>
                             <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">IB Date</p>
@@ -531,7 +565,7 @@ export default function CMOnCallServiceView({ settings, accessToken, onNotifyLin
                           </div>
                         )}
                         <div>
-
+                          <p className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Contact</p>
                           <p className="text-sm font-semibold text-slate-800">{r.namecontract || '-'} <span className="text-slate-500 font-normal ml-1">{r.phonecontract ? (String(r.phonecontract).startsWith('0') || String(r.phonecontract).startsWith('+') ? String(r.phonecontract) : '0' + String(r.phonecontract)) : ''}</span></p>
                         </div>
                       </div>
