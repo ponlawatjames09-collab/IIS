@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import * as XLSX from 'xlsx';
 import { SystemSettings, PMScheduleItem } from '../types';
 import { fetchPMScheduleRecords, fetchPMAssignmentsFromSheet, updatePMAssignmentsInSheet } from '../sheetsService';
-import { Search, Loader2, User, MapPin, Building2, Calendar, ClipboardCheck, ArrowRight, UserPlus, FileSpreadsheet } from 'lucide-react';
+import { Search, Loader2, User, MapPin, Building2, Calendar, ClipboardCheck, ArrowRight, UserPlus, FileSpreadsheet, Download } from 'lucide-react';
 
 interface PMServiceTabProps {
   settings: SystemSettings;
@@ -99,32 +100,234 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
     localStorage.setItem('pm_service_my_name', name);
   };
 
-  const filteredRecords = useMemo(() => {
+  const baseFilteredRecords = useMemo(() => {
     return records.filter(r => {
       const isYearMatch = r.year.includes(filterYear);
       const isMonthMatch = r.month === filterMonth;
-      
       const isRegionMatch = filterRegion === 'All' || (r.region && r.region.toLowerCase() === filterRegion.toLowerCase());
       const isHospitalMatch = r.hospitalName.toLowerCase().includes(searchHospital.toLowerCase());
-      
+      return isYearMatch && isMonthMatch && isRegionMatch && isHospitalMatch;
+    });
+  }, [records, filterYear, filterMonth, filterRegion, searchHospital]);
+
+  const filteredRecords = useMemo(() => {
+    return baseFilteredRecords.filter(r => {
       const recordKey = getRecordKey(r);
       const assignedTo = remoteAssignments[recordKey] || (settings.pmAssignments || {})[recordKey];
 
-      let isEngineerMatch = true;
       if (activeView === 'admin') {
         if (filterEngineer === 'Unassigned') {
-          isEngineerMatch = !assignedTo;
+          return !assignedTo;
         } else if (filterEngineer !== 'All') {
-          isEngineerMatch = assignedTo === filterEngineer;
+          return assignedTo === filterEngineer;
         }
+        return true;
       } else {
-        // My Jobs view
-        isEngineerMatch = assignedTo === myEngineerName;
+        return assignedTo === myEngineerName;
       }
-
-      return isYearMatch && isMonthMatch && isRegionMatch && isHospitalMatch && isEngineerMatch;
     });
-  }, [records, filterYear, filterMonth, filterRegion, filterEngineer, searchHospital, activeView, myEngineerName, settings.pmAssignments, remoteAssignments]);
+  }, [baseFilteredRecords, filterEngineer, activeView, myEngineerName, settings.pmAssignments, remoteAssignments]);
+
+  const exportTargetRecords = useMemo(() => {
+    if (activeView === 'my-jobs' && !myEngineerName) {
+      return baseFilteredRecords;
+    }
+    return filteredRecords;
+  }, [activeView, myEngineerName, baseFilteredRecords, filteredRecords]);
+
+  const sanitizeSheetName = (rawName: string, usedNames: Set<string>): string => {
+    let cleaned = (rawName || 'Sheet')
+      .replace(/[:\\/?*\[\]]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) cleaned = 'Sheet';
+
+    let candidate = cleaned.slice(0, 31).trim() || 'Sheet';
+    let counter = 2;
+    while (usedNames.has(candidate.toLowerCase())) {
+      const suffix = ` (${counter})`;
+      const maxBaseLen = Math.max(1, 31 - suffix.length);
+      candidate = `${cleaned.slice(0, maxBaseLen).trim()}${suffix}`;
+      counter++;
+    }
+    usedNames.add(candidate.toLowerCase());
+    return candidate;
+  };
+
+  const handleExportExcel = () => {
+    if (exportTargetRecords.length === 0) return;
+
+    const grouped = new Map<string, PMScheduleItem[]>();
+    exportTargetRecords.forEach(record => {
+      const recordKey = getRecordKey(record);
+      const assignedTo = (remoteAssignments[recordKey] || (settings.pmAssignments || {})[recordKey] || '').trim();
+      const groupName = assignedTo || 'Unassigned';
+      const existing = grouped.get(groupName) || [];
+      existing.push(record);
+      grouped.set(groupName, existing);
+    });
+
+    // Order groups: configured engineers order -> any extra assigned names -> Unassigned last
+    const orderedEngineerNames: string[] = [];
+    const seenGroups = new Set<string>();
+
+    settings.engineers.forEach(eng => {
+      if (grouped.has(eng)) {
+        orderedEngineerNames.push(eng);
+        seenGroups.add(eng);
+      }
+    });
+
+    Array.from(grouped.keys())
+      .filter(name => name !== 'Unassigned' && !seenGroups.has(name))
+      .sort((a, b) => a.localeCompare(b))
+      .forEach(name => {
+        orderedEngineerNames.push(name);
+        seenGroups.add(name);
+      });
+
+    if (grouped.has('Unassigned')) {
+      orderedEngineerNames.push('Unassigned');
+    }
+
+    const wb = XLSX.utils.book_new();
+    const usedSheetNames = new Set<string>();
+    const includeSummary =
+      (activeView === 'admin' && filterEngineer === 'All') ||
+      (activeView === 'my-jobs' && !myEngineerName) ||
+      orderedEngineerNames.length > 1;
+
+    if (includeSummary) {
+      const summaryEngineerList: string[] = [];
+      const summarySeen = new Set<string>();
+      settings.engineers.forEach(eng => {
+        if (!summarySeen.has(eng)) {
+          summaryEngineerList.push(eng);
+          summarySeen.add(eng);
+        }
+      });
+      orderedEngineerNames.forEach(eng => {
+        if (!summarySeen.has(eng)) {
+          summaryEngineerList.push(eng);
+          summarySeen.add(eng);
+        }
+      });
+
+      const summaryRows = summaryEngineerList.map((engName, idx) => {
+        const items = grouped.get(engName) || [];
+        const cArmCount = items.filter(r => r.equipmentCategory === 'C-Arm').length;
+        const usCount = items.filter(r => r.equipmentCategory === 'Ultrasound').length;
+        const otherCount = items.length - cArmCount - usCount;
+        const uniqueHospitals = new Set(items.map(r => r.hospitalName).filter(Boolean)).size;
+        const uniqueRegions = Array.from(new Set(items.map(r => r.region).filter(Boolean))).sort().join(', ');
+        return {
+          'No.': idx + 1,
+          'Engineer': engName,
+          'Total PM Jobs': items.length,
+          'C-Arm': cArmCount,
+          'Ultrasound': usCount,
+          'Other': otherCount,
+          'Hospitals': uniqueHospitals,
+          'Regions': uniqueRegions || '-',
+          'Month / Year': `${filterMonth} ${filterYear}`,
+        };
+      });
+
+      const totalCArmAll = exportTargetRecords.filter(r => r.equipmentCategory === 'C-Arm').length;
+      const totalUSAll = exportTargetRecords.filter(r => r.equipmentCategory === 'Ultrasound').length;
+      const totalOtherAll = exportTargetRecords.length - totalCArmAll - totalUSAll;
+      const totalHospitalsAll = new Set(exportTargetRecords.map(r => r.hospitalName).filter(Boolean)).size;
+      const totalRegionsAll = Array.from(new Set(exportTargetRecords.map(r => r.region).filter(Boolean))).sort().join(', ');
+
+      summaryRows.push({
+        'No.': '' as any,
+        'Engineer': 'TOTAL',
+        'Total PM Jobs': exportTargetRecords.length,
+        'C-Arm': totalCArmAll,
+        'Ultrasound': totalUSAll,
+        'Other': totalOtherAll,
+        'Hospitals': totalHospitalsAll,
+        'Regions': totalRegionsAll || '-',
+        'Month / Year': `${filterMonth} ${filterYear}`,
+      });
+
+      const summaryWs = XLSX.utils.json_to_sheet(summaryRows);
+      summaryWs['!cols'] = [
+        { wch: 6 },
+        { wch: 24 },
+        { wch: 15 },
+        { wch: 10 },
+        { wch: 12 },
+        { wch: 10 },
+        { wch: 12 },
+        { wch: 30 },
+        { wch: 14 },
+      ];
+      XLSX.utils.book_append_sheet(wb, summaryWs, sanitizeSheetName('Summary', usedSheetNames));
+    }
+
+    const detailCols = [
+      { wch: 6 },  // No.
+      { wch: 14 }, // Month / Year
+      { wch: 12 }, // PM Cycle
+      { wch: 14 }, // Region
+      { wch: 36 }, // Hospital Name
+      { wch: 15 }, // Equipment Type
+      { wch: 24 }, // Model
+      { wch: 20 }, // S/N
+      { wch: 14 }, // Iteration
+      { wch: 14 }, // Times/Total
+      { wch: 22 }, // Assigned To
+      { wch: 18 }, // Warranty / Contract
+      { wch: 16 }, // Warranty Period
+      { wch: 16 }, // Warranty Expiry
+      { wch: 26 }, // Payment / Remark
+      { wch: 24 }, // Sheet Source
+    ];
+
+    orderedEngineerNames.forEach(engName => {
+      const items = [...(grouped.get(engName) || [])].sort((a, b) => {
+        const regCmp = (a.region || '').localeCompare(b.region || '');
+        if (regCmp !== 0) return regCmp;
+        const hospCmp = (a.hospitalName || '').localeCompare(b.hospitalName || '');
+        if (hospCmp !== 0) return hospCmp;
+        return (a.model || '').localeCompare(b.model || '');
+      });
+
+      const rows = items.map((record, idx) => ({
+        'No.': idx + 1,
+        'Month / Year': `${record.month} ${filterYear}`,
+        'PM Cycle': `${record.month}/${filterYear}`,
+        'Region': record.region || '-',
+        'Hospital Name': record.hospitalName || '-',
+        'Equipment Type': record.equipmentCategory || '-',
+        'Model': record.model || 'N/A',
+        'S/N': record.sn || 'N/A',
+        'Iteration': record.iteration || 'N/A',
+        'Times/Total': record.pmTimesTotal || 'N/A',
+        'Assigned To': engName,
+        'Warranty / Contract': record.warrantyType || '-',
+        'Warranty Period': record.warrantyPeriod || '-',
+        'Warranty Expiry': record.warrantyExpiry || '-',
+        'Payment / Remark': record.paymentCondition || '-',
+        'Sheet Source': record.sheetName || '-',
+      }));
+
+      const ws = XLSX.utils.json_to_sheet(rows);
+      ws['!cols'] = detailCols;
+      XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName(engName, usedSheetNames));
+    });
+
+    const scopeLabel =
+      activeView === 'my-jobs' && myEngineerName
+        ? myEngineerName
+        : activeView === 'admin' && filterEngineer !== 'All'
+          ? filterEngineer
+          : 'By_Engineer';
+    const safeScope = scopeLabel.replace(/[^a-zA-Z0-9ก-๙_-]+/g, '_');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(wb, `PM_Service_Dispatch_${filterMonth}_${filterYear}_${safeScope}_${dateStamp}.xlsx`);
+  };
 
   const uniqueRegions = useMemo(() => {
     const regions = new Set<string>();
@@ -153,19 +356,31 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
             </p>
           </div>
           
-          <div className="flex bg-slate-100 p-1 rounded-lg border border-slate-200">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
-              onClick={() => setActiveView('my-jobs')}
-              className={`px-4 py-2 rounded-md text-sm font-bold transition-colors flex items-center gap-2 ${activeView === 'my-jobs' ? 'bg-white shadow-sm text-indigo-700' : 'text-slate-600 hover:bg-slate-200'}`}
+              onClick={handleExportExcel}
+              disabled={isLoading || exportTargetRecords.length === 0}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg text-sm font-bold transition-colors flex items-center gap-2 shadow-sm cursor-pointer"
+              title="Export Excel แยกชีตตามรายชื่อช่างแต่ละคน"
             >
-              <User className="w-4 h-4" /> My PM Jobs
+              <Download className="w-4 h-4" />
+              <span>Export Excel</span>
             </button>
-            <button
-              onClick={() => setActiveView('admin')}
-              className={`px-4 py-2 rounded-md text-sm font-bold transition-colors flex items-center gap-2 ${activeView === 'admin' ? 'bg-white shadow-sm text-indigo-700' : 'text-slate-600 hover:bg-slate-200'}`}
-            >
-              <UserPlus className="w-4 h-4" /> Admin Assign
-            </button>
+
+            <div className="flex bg-slate-100 p-1 rounded-lg border border-slate-200">
+              <button
+                onClick={() => setActiveView('my-jobs')}
+                className={`px-4 py-2 rounded-md text-sm font-bold transition-colors flex items-center gap-2 ${activeView === 'my-jobs' ? 'bg-white shadow-sm text-indigo-700' : 'text-slate-600 hover:bg-slate-200'}`}
+              >
+                <User className="w-4 h-4" /> My PM Jobs
+              </button>
+              <button
+                onClick={() => setActiveView('admin')}
+                className={`px-4 py-2 rounded-md text-sm font-bold transition-colors flex items-center gap-2 ${activeView === 'admin' ? 'bg-white shadow-sm text-indigo-700' : 'text-slate-600 hover:bg-slate-200'}`}
+              >
+                <UserPlus className="w-4 h-4" /> Admin Assign
+              </button>
+            </div>
           </div>
         </div>
       </div>
