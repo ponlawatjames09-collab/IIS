@@ -1,9 +1,9 @@
 import * as XLSX from "xlsx";
 import React, { useMemo, useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, ComposedChart } from 'recharts';
-import { ServiceJob, SystemSettings, CMStatusRecord, PMScheduleItem } from '../types';
-import { fetchCMStatusRecords, fetchPMScheduleRecords, fetchCMOnCallRecords } from '../sheetsService';
-import { TrendingUp, Users, DollarSign, CheckCircle2, ShieldCheck, AlertTriangle, Briefcase, Clock, Activity, AlertCircle, Wrench, Package, Building2, CalendarDays, Download } from 'lucide-react';
+import { ServiceJob, SystemSettings, CMStatusRecord, PMScheduleItem, PMFleetSummary } from '../types';
+import { fetchCMStatusRecords, fetchPMFleetAndScheduleRecords, fetchCMOnCallRecords } from '../sheetsService';
+import { TrendingUp, Users, DollarSign, CheckCircle2, ShieldCheck, AlertTriangle, Briefcase, Clock, Activity, AlertCircle, Wrench, Package, Building2, CalendarDays, Download, Layers, ArrowRight } from 'lucide-react';
 
 interface DashboardProps {
   jobs: ServiceJob[];
@@ -19,6 +19,7 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
   const [cmRecords, setCmRecords] = useState<CMStatusRecord[]>([]);
   const [cmOnCallRecords, setCmOnCallRecords] = useState<CMStatusRecord[]>([]);
   const [pmRecords, setPmRecords] = useState<PMScheduleItem[]>([]);
+  const [pmFleetSummary, setPmFleetSummary] = useState<PMFleetSummary | null>(null);
   const [isLoadingExternal, setIsLoadingExternal] = useState(false);
 
   useEffect(() => {
@@ -40,8 +41,11 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
           }
           const targetPM = settings.pmSpreadsheetId || settings.spreadsheetId;
           if (targetPM) {
-            const pm = await fetchPMScheduleRecords(targetPM, accessToken).catch(() => []);
-            setPmRecords(pm);
+            const result = await fetchPMFleetAndScheduleRecords(targetPM, accessToken).catch(() => null);
+            if (result) {
+              setPmRecords(result.scheduleRecords);
+              setPmFleetSummary(result.fleetSummary);
+            }
           }
         }
       } catch (err) {
@@ -422,43 +426,6 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
     return { total, active, closed, byStatus, activeByEngineer };
   }, [cmRecords]);
 
-  
-  const pendingPmsThisMonth = useMemo(() => {
-    const date = new Date();
-    const currentYearStr = date.getFullYear().toString();
-    const currentMonthStr = date.toLocaleString('en-US', { month: 'short' });
-    
-    const scheduledThisMonth = pmRecords.filter(r => r.month === currentMonthStr && r.year.includes(currentYearStr));
-    
-    const monthNumMap: Record<string, string> = {
-      'Jan': '01', 'Feb': '02', 'Mar': '03', 'Apr': '04', 'May': '05', 'Jun': '06',
-      'Jul': '07', 'Aug': '08', 'Sep': '09', 'Oct': '10', 'Nov': '11', 'Dec': '12'
-    };
-    
-    const rMonthNum = monthNumMap[currentMonthStr] || '01';
-    
-    const pending = scheduledThisMonth.filter(r => {
-      const isCompleted = (rawYearlyJobs || []).some(job => {
-        const type = job.jobType ? job.jobType.trim().toUpperCase() : '';
-        if (!type.includes('PM') && type !== 'IB') return false;
-        if (!job.serialNumber || !r.sn) return false;
-        const snMatch = job.serialNumber.replace(/\s+/g, '').toLowerCase() === r.sn.replace(/\s+/g, '').toLowerCase();
-        if (!snMatch) return false;
-        const hospitalMatch = (job.hospitalName || '').trim().toLowerCase() === (r.hospitalName || '').trim().toLowerCase();
-        if (!hospitalMatch) return false;
-        return true;
-      });
-      return !isCompleted;
-    });
-    
-    return {
-      monthName: currentMonthStr,
-      total: scheduledThisMonth.length,
-      pendingCount: pending.length,
-      list: pending
-    };
-  }, [pmRecords, rawYearlyJobs]);
-
   const yearlyPmStats = useMemo(() => {
     let plannedCArm = 0;
     let plannedUS = 0;
@@ -737,33 +704,296 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
         </div>
       </section>
 
-      {/* PENDING PM ALERTS WIDGET */}
-      <div className="bg-white rounded border border-orange-200 p-5 shadow-sm relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-2 h-full bg-orange-400"></div>
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-4">
-            <div className="bg-orange-100 p-3 rounded-full text-orange-600 shrink-0 mt-1">
-              <CalendarDays className="w-6 h-6" />
-            </div>
-            <div>
-              <h2 className="font-black text-lg text-slate-800 tracking-tight">Pending PM Alerts</h2>
-              <p className="text-sm text-slate-500 mt-1">
-                You have <strong className="text-orange-600 text-lg">{pendingPmsThisMonth.pendingCount}</strong> pending PM schedules out of {pendingPmsThisMonth.total} scheduled for <strong>{pendingPmsThisMonth.monthName}</strong>.
-              </p>
+      {/* PM ALL EQUIPMENT FLEET OVERVIEW */}
+      <section className="bg-white rounded-lg border border-slate-200 p-5 shadow-sm space-y-5" id="dashboard-pm-fleet-overview">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-100">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 tracking-tight flex items-center gap-2">
+              <Layers className="w-4 h-4 text-blue-600 shrink-0" />
+              <span>สรุปภาพรวมเครื่องที่ดูแล (PM All Fleet Overview)</span>
+            </h2>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-1">
+              <span>ข้อมูลจาก Google Sheet PM All</span>
+              <span aria-hidden="true">·</span>
+              <span>นับตาม Serial Number ไม่ซ้ำ</span>
+              {pmFleetSummary && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums text-slate-600">
+                    เกณฑ์มีแผน PM: {pmFleetSummary.asOfLabel}
+                  </span>
+                </>
+              )}
             </div>
           </div>
+
           {onNavigateToTab && (
             <button
               onClick={() => onNavigateToTab('pm-schedule')}
-              className="px-4 py-2 bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-700 font-bold rounded-lg text-sm transition-colors whitespace-nowrap shadow-sm flex items-center gap-2"
+              className="self-start sm:self-auto px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Go to PM Schedule
-              <Activity className="w-4 h-4" />
+              <span>ดูตาราง PM Schedule</span>
+              <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
-      </div>
 
+        {isLoadingExternal && !pmFleetSummary ? (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-pulse">
+            {[0, 1, 2].map((idx) => (
+              <div key={idx} className="space-y-3 py-1">
+                <div className="h-3 w-40 bg-slate-200 rounded" />
+                <div className="h-9 w-24 bg-slate-200 rounded" />
+                <div className="h-2 w-full bg-slate-100 rounded-full" />
+                <div className="h-4 w-full bg-slate-100 rounded" />
+                <div className="h-4 w-5/6 bg-slate-100 rounded" />
+              </div>
+            ))}
+          </div>
+        ) : !pmFleetSummary || pmFleetSummary.totalMachines === 0 ? (
+          <div className="py-8 text-center text-sm text-slate-500">
+            ยังไม่มีข้อมูลเครื่องจากชีต PM All (กรุณาตรวจสอบการเชื่อมต่อ PM Spreadsheet ID ในหน้า Settings)
+          </div>
+        ) : (() => {
+          const total = pmFleetSummary.totalMachines;
+          const totalCArmPct = total > 0 ? Math.round((pmFleetSummary.totalCArm / total) * 1000) / 10 : 0;
+          const totalUSPct = total > 0 ? Math.round((pmFleetSummary.totalUltrasound / total) * 1000) / 10 : 0;
+
+          const activePct = total > 0 ? Math.round((pmFleetSummary.activeTotal / total) * 1000) / 10 : 0;
+          const activeWarrantyPct = pmFleetSummary.activeTotal > 0
+            ? Math.round((pmFleetSummary.activeWarrantyTotal / pmFleetSummary.activeTotal) * 1000) / 10
+            : 0;
+          const activeContractPct = pmFleetSummary.activeTotal > 0
+            ? Math.round((pmFleetSummary.activeContractTotal / pmFleetSummary.activeTotal) * 1000) / 10
+            : 0;
+
+          const expiredPct = total > 0 ? Math.round((pmFleetSummary.expiredTotal / total) * 1000) / 10 : 0;
+          const expiredCArmPct = pmFleetSummary.totalCArm > 0
+            ? Math.round((pmFleetSummary.expiredCArm / pmFleetSummary.totalCArm) * 1000) / 10
+            : 0;
+          const expiredUSPct = pmFleetSummary.totalUltrasound > 0
+            ? Math.round((pmFleetSummary.expiredUltrasound / pmFleetSummary.totalUltrasound) * 1000) / 10
+            : 0;
+
+          return (
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-0 lg:divide-x lg:divide-slate-200">
+                {/* Column 1: 1. เครื่องทั้งหมดใน PM All */}
+                <div className="lg:pr-6 flex flex-col justify-between space-y-4">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-600">
+                      1. เครื่องทั้งหมดใน PM All
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      รวมเครื่องใน Warranty · Contract · เครื่องที่ไม่มีแผน PM แล้ว
+                    </div>
+                    <div className="mt-3 flex items-baseline gap-2">
+                      <span className="text-3xl font-bold text-slate-900 font-mono tabular-nums tracking-tight">
+                        {pmFleetSummary.totalMachines.toLocaleString()}
+                      </span>
+                      <span className="text-xs font-medium text-slate-500">เครื่องทั้งหมด</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden flex">
+                      <div
+                        className="h-full bg-blue-600"
+                        style={{ width: `${totalCArmPct}%` }}
+                        title={`C-ARM: ${pmFleetSummary.totalCArm} เครื่อง (${totalCArmPct}%)`}
+                      />
+                      <div
+                        className="h-full bg-teal-600"
+                        style={{ width: `${totalUSPct}%` }}
+                        title={`Ultrasound: ${pmFleetSummary.totalUltrasound} เครื่อง (${totalUSPct}%)`}
+                      />
+                    </div>
+
+                    <div className="border-t border-slate-100 pt-3 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-slate-600 font-medium">C-ARM</span>
+                        <div className="flex items-baseline gap-2 font-mono tabular-nums">
+                          <span className="text-sm font-bold text-blue-700">{pmFleetSummary.totalCArm.toLocaleString()}</span>
+                          <span className="text-slate-400 text-[11px]">เครื่อง ({totalCArmPct}%)</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-slate-600 font-medium">Ultrasound</span>
+                        <div className="flex items-baseline gap-2 font-mono tabular-nums">
+                          <span className="text-sm font-bold text-teal-700">{pmFleetSummary.totalUltrasound.toLocaleString()}</span>
+                          <span className="text-slate-400 text-[11px]">เครื่อง ({totalUSPct}%)</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Column 2: 2. เครื่องที่ยังมีแผนทำ PM อยู่ */}
+                <div className="lg:px-6 pt-5 lg:pt-0 border-t lg:border-t-0 border-slate-100 flex flex-col justify-between space-y-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-emerald-700">
+                        2. เครื่องที่ยังมีแผนทำ PM อยู่
+                      </span>
+                      <span className="text-xs font-mono tabular-nums font-bold text-emerald-700">
+                        {activePct}%
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      เฉพาะเครื่องที่ยังมีแผน PM ใน Warranty · Contract (ไม่รวมเครื่องหมดแผน)
+                    </div>
+                    <div className="mt-3 flex items-baseline gap-2">
+                      <span className="text-3xl font-bold text-emerald-700 font-mono tabular-nums tracking-tight">
+                        {pmFleetSummary.activeTotal.toLocaleString()}
+                      </span>
+                      <span className="text-xs font-medium text-slate-500">
+                        / {pmFleetSummary.totalMachines.toLocaleString()} เครื่อง
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden flex">
+                      <div
+                        className="h-full bg-amber-500"
+                        style={{ width: `${activeWarrantyPct}%` }}
+                        title={`Warranty: ${pmFleetSummary.activeWarrantyTotal} เครื่อง (${activeWarrantyPct}%)`}
+                      />
+                      <div
+                        className="h-full bg-indigo-600"
+                        style={{ width: `${activeContractPct}%` }}
+                        title={`Contract: ${pmFleetSummary.activeContractTotal} เครื่อง (${activeContractPct}%)`}
+                      />
+                    </div>
+
+                    <div className="border-t border-slate-100 pt-3 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-slate-600 font-medium">C-ARM</span>
+                        <div className="text-right font-mono tabular-nums">
+                          <span className="text-sm font-bold text-slate-900">{pmFleetSummary.activeCArm.toLocaleString()}</span>
+                          <span className="text-[11px] text-slate-400 ml-1.5">
+                            (W {pmFleetSummary.activeWarrantyCArm} · C {pmFleetSummary.activeContractCArm})
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-slate-600 font-medium">Ultrasound</span>
+                        <div className="text-right font-mono tabular-nums">
+                          <span className="text-sm font-bold text-slate-900">{pmFleetSummary.activeUltrasound.toLocaleString()}</span>
+                          <span className="text-[11px] text-slate-400 ml-1.5">
+                            (W {pmFleetSummary.activeWarrantyUltrasound} · C {pmFleetSummary.activeContractUltrasound})
+                          </span>
+                        </div>
+                      </div>
+                      <div className="pt-1 flex items-center justify-between text-[11px] text-slate-500 border-t border-slate-100/80">
+                        <span>
+                          Warranty: <strong className="font-mono tabular-nums text-amber-700">{pmFleetSummary.activeWarrantyTotal.toLocaleString()}</strong>
+                        </span>
+                        <span>
+                          Contract: <strong className="font-mono tabular-nums text-indigo-700">{pmFleetSummary.activeContractTotal.toLocaleString()}</strong>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Column 3: 3. ไม่มีแผนเข้า PM แล้ว (หมดประกัน / ไม่ต่อสัญญา) */}
+                <div className="lg:pl-6 pt-5 lg:pt-0 border-t lg:border-t-0 border-slate-100 flex flex-col justify-between space-y-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-amber-700">
+                        3. ไม่มีแผนเข้า PM แล้ว
+                      </span>
+                      <span className="text-xs font-mono tabular-nums font-bold text-amber-700">
+                        {expiredPct}%
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      หมดประกัน / ยังไม่ได้ต่อสัญญา MA (กลุ่มเป้าหมายเสนอต่อสัญญา)
+                    </div>
+                    <div className="mt-3 flex items-baseline gap-2">
+                      <span className="text-3xl font-bold text-slate-800 font-mono tabular-nums tracking-tight">
+                        {pmFleetSummary.expiredTotal.toLocaleString()}
+                      </span>
+                      <span className="text-xs font-medium text-slate-500">เครื่องที่ไม่มีแผน PM</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-slate-400"
+                        style={{ width: `${expiredPct}%` }}
+                        title={`ไม่มีแผน PM: ${pmFleetSummary.expiredTotal} เครื่อง (${expiredPct}%)`}
+                      />
+                    </div>
+
+                    <div className="border-t border-slate-100 pt-3 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-slate-600 font-medium">C-ARM</span>
+                        <div className="font-mono tabular-nums">
+                          <span className="text-sm font-bold text-slate-800">{pmFleetSummary.expiredCArm.toLocaleString()}</span>
+                          <span className="text-slate-400 text-[11px] ml-1.5">
+                            ({expiredCArmPct}% ของ C-ARM)
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-slate-600 font-medium">Ultrasound</span>
+                        <div className="font-mono tabular-nums">
+                          <span className="text-sm font-bold text-slate-800">{pmFleetSummary.expiredUltrasound.toLocaleString()}</span>
+                          <span className="text-slate-400 text-[11px] ml-1.5">
+                            ({expiredUSPct}% ของ US)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Per-sheet breakdown strip */}
+              {pmFleetSummary.bySheet.length > 0 && (
+                <div className="pt-4 border-t border-slate-100">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2.5">
+                    <span className="text-xs font-semibold text-slate-700">
+                      จำแนกตามแผ่นงานใน PM All (จำนวนแถวรายชีต)
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      W = Warranty · C = Contract · เครื่องที่ย้ายจาก Warranty ไปต่อ Contract จะถูกนับไม่ซ้ำในสรุป 3 ช่องด้านบน
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-0 lg:divide-x lg:divide-slate-200 text-xs pt-1">
+                    {pmFleetSummary.bySheet.map((sheetStat, idx) => (
+                      <div
+                        key={sheetStat.sheetName}
+                        className={`flex flex-col gap-1 ${idx > 0 ? 'lg:pl-4' : ''} ${idx < pmFleetSummary.bySheet.length - 1 ? 'lg:pr-4' : ''}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-700 truncate" title={sheetStat.sheetName}>
+                            {sheetStat.sheetName}
+                          </span>
+                          <span className="text-[11px] font-medium text-slate-400 shrink-0">
+                            {sheetStat.planGroup}
+                          </span>
+                        </div>
+                        <div className="flex items-baseline justify-between font-mono tabular-nums text-[11px]">
+                          <span className="text-slate-500">
+                            มีแผน <strong className="text-emerald-700 text-xs">{sheetStat.activeMachines.toLocaleString()}</strong> / {sheetStat.totalMachines.toLocaleString()}
+                          </span>
+                          <span className="text-slate-400">
+                            หมดแผน {sheetStat.expiredMachines.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
+      </section>
 
       {/* PM PROGRESS SUMMARY */}
       <div className="bg-white rounded border border-slate-200 p-5 shadow-sm">

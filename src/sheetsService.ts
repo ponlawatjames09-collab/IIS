@@ -806,188 +806,333 @@ export const updateCMStatusRecord = async (
   }
 };
 
-export const fetchPMScheduleRecords = async (
+const PM_FLEET_MONTH_ORDER = [
+  "jan", "feb", "mar", "apr", "may", "jun",
+  "jul", "aug", "sep", "oct", "nov", "dec"
+];
+
+export const fetchPMFleetAndScheduleRecords = async (
   spreadsheetId: string,
   accessToken: string
-): Promise<import('./types').PMScheduleItem[]> => {
+): Promise<{
+  scheduleRecords: import('./types').PMScheduleItem[];
+  fleetSummary: import('./types').PMFleetSummary;
+}> => {
   const sheets = [
-    "PM All",
     "IIS All PM C-Arm",
     "IIS All PM Ultrasound",
     "PM Contract C-Arm",
     "PM Contract Ultrasound"
   ];
 
+  const now = new Date();
+  const currentYearNum = now.getFullYear();
+  const currentMonthIdx = now.getMonth();
+  const asOfMonthLabel = now.toLocaleString('en-US', { month: 'short' });
+  const asOfLabel = `${asOfMonthLabel} ${currentYearNum}+`;
+
   const allRecords: import('./types').PMScheduleItem[] = [];
+  const bySheet: import('./types').PMFleetSheetStat[] = [];
 
-  for (const sheet of sheets) {
-    try {
-      const res = await sheetsGetValues(spreadsheetId, `'${sheet}'!A1:ZZ`, accessToken);
-      if (!res.ok) {
-        console.warn(`Skipping sheet ${sheet}. Status: ${res.status}`);
-        continue;
-      }
-      const rows = res.values || [];
-      if (rows.length < 3) continue;
-
-      let monthRowIndex = -1;
-      let monthStartCol = -1;
-      
-      let hospitalCol = -1;
-      let snCol = -1;
-      let modelCol = -1;
-      let warrantyCol = -1;
-      let paymentCol = -1;
-      let warrantyPeriodCol = -1;
-      let warrantyExpiryCol = -1;
-      let timesTotalCol = -1;
-      let regionCol = -1;
-      
-      for (let r = 0; r < Math.min(rows.length, 10); r++) {
-        const row = rows[r];
-        if (!row) continue;
-        for (let c = 0; c < row.length; c++) {
-          const val = String(row[c] || '').trim().toLowerCase();
-          
-          if (val === 'jan' || val === 'january') {
-            const nextVal = String(row[c+1] || '').trim().toLowerCase();
-            if (nextVal === 'feb' || nextVal === 'february') {
-              if (monthRowIndex === -1) {
-                monthRowIndex = r;
-                monthStartCol = c;
-              }
-            }
-          }
-          
-          if (val.includes('hospital') && hospitalCol === -1 && r < 5) hospitalCol = c;
-          if ((val.includes('s/n') || val === 'sn' || val.includes('serial')) && snCol === -1 && r < 5) snCol = c;
-          if ((val === 'model' || val === 'system') && modelCol === -1 && r < 5) modelCol = c;
-          if ((val.includes('warranty') || val.includes('contract')) && warrantyCol === -1 && r < 5) warrantyCol = c;
-                    if ((val.includes('payment') || val.includes('remark') || val === 'type') && paymentCol === -1 && r < 5) paymentCol = c;
-          if ((val.includes('ระยะเวลา') || val.includes('period')) && warrantyPeriodCol === -1 && r < 5) warrantyPeriodCol = c;
-                    if ((val.includes('หมดประกัน') || val.includes('expire') || val.includes('expiry')) && warrantyExpiryCol === -1 && r < 5) warrantyExpiryCol = c;
-          if ((val === 'size' || val.includes('times') || val.includes('total') || val.includes('ครั้ง')) && timesTotalCol === -1 && r < 5) timesTotalCol = c;
-          if ((val.includes('ภาค') || val === 'region') && regionCol === -1 && r < 5) regionCol = c;
-        }
-      }
-
-      if (hospitalCol === -1) hospitalCol = 0;
-      if (snCol === -1) snCol = 1;
-      if (modelCol === -1) modelCol = 2;
-      if (warrantyCol === -1) warrantyCol = 7;
-            if (paymentCol === -1) paymentCol = 8;
-      if (warrantyPeriodCol === -1) warrantyPeriodCol = 5;
-            if (warrantyExpiryCol === -1) warrantyExpiryCol = 6;
-      if (timesTotalCol === -1) timesTotalCol = 3;
-
-      if (monthRowIndex === -1) {
-        monthRowIndex = 2;
-        monthStartCol = 9;
-      }
-
-      const yearRowIndex = Math.max(0, monthRowIndex - 1);
-      const yearRow = rows[yearRowIndex] || [];
-      const monthRow = rows[monthRowIndex] || [];
-      
-      let currentYear = "";
-      const colYearMap: Record<number, string> = {};
-      for (let col = monthStartCol; col < monthRow.length; col++) {
-        if (yearRow && yearRow[col]) {
-          const text = String(yearRow[col]);
-          const yearMatch = text.match(/20\d\d|25\d\d/);
-          if (yearMatch) currentYear = yearMatch[0];
-        }
-        if (!currentYear && monthRow[col]) {
-           const text = String(monthRow[col]);
-           const yearMatch = text.match(/20\d\d|25\d\d/);
-           if (yearMatch) currentYear = yearMatch[0];
-        }
-        colYearMap[col] = currentYear;
-      }
-      
-      for (let i = monthRowIndex + 1; i < rows.length; i++) {
-        const row = rows[i];
-        if (!row || row.length === 0) continue;
-        
-        const hospitalName = row[hospitalCol] ? String(row[hospitalCol]) : '';
-        if (!hospitalName || hospitalName.trim().toLowerCase() === "hospital name") continue;
-        
-        const sn = row[snCol] ? String(row[snCol]) : '';
-        const model = row[modelCol] ? String(row[modelCol]) : '';
-        let region = regionCol !== -1 && row[regionCol] ? String(row[regionCol]) : '';
-        
-        // Ensure standard formatting
-        const normRegion = region.toLowerCase().trim();
-        if (normRegion.includes('central')) region = 'Central';
-        else if (normRegion.includes('north') && !normRegion.includes('east')) region = 'North';
-        else if (normRegion.includes('south')) region = 'South';
-        else if (normRegion.includes('east') && !normRegion.includes('north')) region = 'Eastern';
-        else if (normRegion.includes('west')) region = 'Western';
-        else if (normRegion.includes('northeast')) region = 'Northeastern';
-
-        const warrantyType = row[warrantyCol] ? String(row[warrantyCol]) : '';
-                const paymentCondition = row[paymentCol] ? String(row[paymentCol]) : '';
-                const warrantyPeriod = row[warrantyPeriodCol] ? String(row[warrantyPeriodCol]) : '';
-        const warrantyExpiry = row[warrantyExpiryCol] ? String(row[warrantyExpiryCol]) : '';
-                // Find the last numeric value in the month columns to represent pmTimesTotal
-        let pmTimesTotal = "";
-        for (let c = row.length - 1; c >= monthStartCol; c--) {
-          const val = String(row[c] || '').trim();
-          if (val && !isNaN(Number(val))) {
-            pmTimesTotal = val;
-            break;
-          }
-        }
-        
-        for (let col = monthStartCol; col < row.length; col++) {
-          const iteration = row[col] ? String(row[col]).trim() : '';
-          if (iteration) {
-            let year = colYearMap[col] || '';
-            const rawMonth = monthRow[col] ? String(monthRow[col]).trim() : '';
-            if (rawMonth.length >= 3) {
-              let month = rawMonth.substring(0,3);
-              month = month.charAt(0).toUpperCase() + month.slice(1).toLowerCase();
-              
-              if (!year) year = new Date().getFullYear().toString();
-              
-              let equipmentCategory: "C-Arm" | "Ultrasound" | "Other" = "Other";
-              if (sheet.includes('C-Arm')) equipmentCategory = "C-Arm";
-              else if (sheet.includes('Ultrasound')) equipmentCategory = "Ultrasound";
-              else {
-                const cArmModels = ['bv', 'zenition', 'veradius', 'c-arm', 'pulsera', 'endura'];
-                const modelLower = model.toLowerCase();
-                if (cArmModels.some(m => modelLower.includes(m))) {
-                  equipmentCategory = "C-Arm";
-                } else if (modelLower) {
-                  equipmentCategory = "Ultrasound";
-                }
-              }
-
-              allRecords.push({
-                sheetName: sheet,
-                hospitalName,
-                sn,
-                model,
-                                iteration,
-                pmTimesTotal,
-                                warrantyType,
-                region,
-                paymentCondition,
-                warrantyPeriod,
-                warrantyExpiry,
-                month,
-                year,
-                equipmentCategory
-              });
-            }
-          }
-        }
-      }
-    } catch (error) {
-      
-    }
+  interface MachineAggregate {
+    category: 'C-Arm' | 'Ultrasound';
+    hasActivePM: boolean;
+    hasActiveWarranty: boolean;
+    hasActiveContract: boolean;
   }
-  return allRecords;
+  const uniqueMachines = new Map<string, MachineAggregate>();
+
+  const sheetResponses = await Promise.all(
+    sheets.map(async (sheet) => {
+      try {
+        const res = await sheetsGetValues(spreadsheetId, `'${sheet}'!A1:ZZ`, accessToken);
+        return { sheet, res };
+      } catch (err) {
+        console.warn(`Error fetching PM sheet ${sheet}:`, err);
+        return { sheet, res: { ok: false, status: 500, values: [] } as ValuesResponse };
+      }
+    })
+  );
+
+  for (const { sheet, res } of sheetResponses) {
+    if (!res.ok) {
+      console.warn(`Skipping sheet ${sheet}. Status: ${res.status}`);
+      continue;
+    }
+    const rows = res.values || [];
+    if (rows.length < 3) continue;
+
+    let monthRowIndex = -1;
+    let monthStartCol = -1;
+
+    let hospitalCol = -1;
+    let snCol = -1;
+    let modelCol = -1;
+    let warrantyCol = -1;
+    let paymentCol = -1;
+    let warrantyPeriodCol = -1;
+    let warrantyExpiryCol = -1;
+    let timesTotalCol = -1;
+    let regionCol = -1;
+
+    for (let r = 0; r < Math.min(rows.length, 10); r++) {
+      const row = rows[r];
+      if (!row) continue;
+      for (let c = 0; c < row.length; c++) {
+        const val = String(row[c] || '').trim().toLowerCase();
+
+        if (val === 'jan' || val === 'january') {
+          const nextVal = String(row[c + 1] || '').trim().toLowerCase();
+          if (nextVal === 'feb' || nextVal === 'february') {
+            if (monthRowIndex === -1) {
+              monthRowIndex = r;
+              monthStartCol = c;
+            }
+          }
+        }
+
+        if (val.includes('hospital') && hospitalCol === -1 && r < 5) hospitalCol = c;
+        if ((val.includes('s/n') || val === 'sn' || val.includes('serial')) && snCol === -1 && r < 5) snCol = c;
+        if ((val === 'model' || val === 'system') && modelCol === -1 && r < 5) modelCol = c;
+        if ((val.includes('warranty') || val.includes('contract')) && warrantyCol === -1 && r < 5) warrantyCol = c;
+        if ((val.includes('payment') || val.includes('remark') || val === 'type') && paymentCol === -1 && r < 5) paymentCol = c;
+        if ((val.includes('ระยะเวลา') || val.includes('period')) && warrantyPeriodCol === -1 && r < 5) warrantyPeriodCol = c;
+        if ((val.includes('หมดประกัน') || val.includes('expire') || val.includes('expiry')) && warrantyExpiryCol === -1 && r < 5) warrantyExpiryCol = c;
+        if ((val === 'size' || val.includes('times') || val.includes('total') || val.includes('ครั้ง')) && timesTotalCol === -1 && r < 5) timesTotalCol = c;
+        if ((val.includes('ภาค') || val === 'region') && regionCol === -1 && r < 5) regionCol = c;
+      }
+    }
+
+    if (hospitalCol === -1) hospitalCol = 0;
+    if (snCol === -1) snCol = 1;
+    if (modelCol === -1) modelCol = 2;
+    if (warrantyCol === -1) warrantyCol = 7;
+    if (paymentCol === -1) paymentCol = 8;
+    if (warrantyPeriodCol === -1) warrantyPeriodCol = 5;
+    if (warrantyExpiryCol === -1) warrantyExpiryCol = 6;
+    if (timesTotalCol === -1) timesTotalCol = 3;
+
+    if (monthRowIndex === -1) {
+      monthRowIndex = 2;
+      monthStartCol = 9;
+    }
+
+    const yearRowIndex = Math.max(0, monthRowIndex - 1);
+    const yearRow = rows[yearRowIndex] || [];
+    const monthRow = rows[monthRowIndex] || [];
+
+    let currentYear = "";
+    const colYearMap: Record<number, string> = {};
+    const colYearNumMap: Record<number, number> = {};
+    const colMonthIdxMap: Record<number, number> = {};
+
+    for (let col = monthStartCol; col < monthRow.length; col++) {
+      if (yearRow && yearRow[col]) {
+        const text = String(yearRow[col]);
+        const yearMatch = text.match(/20\d\d|25\d\d/);
+        if (yearMatch) currentYear = yearMatch[0];
+      }
+      if (!currentYear && monthRow[col]) {
+        const text = String(monthRow[col]);
+        const yearMatch = text.match(/20\d\d|25\d\d/);
+        if (yearMatch) currentYear = yearMatch[0];
+      }
+      colYearMap[col] = currentYear;
+      let yearNum = Number(currentYear) || 0;
+      if (yearNum >= 2400) yearNum -= 543;
+      colYearNumMap[col] = yearNum;
+
+      const rawMonthLower = monthRow[col] ? String(monthRow[col]).trim().toLowerCase().slice(0, 3) : '';
+      colMonthIdxMap[col] = PM_FLEET_MONTH_ORDER.indexOf(rawMonthLower);
+    }
+
+    const sheetCategory: 'C-Arm' | 'Ultrasound' = sheet.includes('C-Arm') ? 'C-Arm' : 'Ultrasound';
+    const sheetPlanGroup: 'Warranty' | 'Contract' = sheet.startsWith('PM Contract') ? 'Contract' : 'Warranty';
+    let sheetTotalMachines = 0;
+    let sheetActiveMachines = 0;
+
+    for (let i = monthRowIndex + 1; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row || row.length === 0) continue;
+
+      const hospitalName = row[hospitalCol] ? String(row[hospitalCol]) : '';
+      const trimmedHospLower = hospitalName.trim().toLowerCase();
+      if (!trimmedHospLower || trimmedHospLower === "hospital name" || trimmedHospLower === "hospital") continue;
+
+      const sn = row[snCol] ? String(row[snCol]).trim() : '';
+      const model = row[modelCol] ? String(row[modelCol]) : '';
+      let region = regionCol !== -1 && row[regionCol] ? String(row[regionCol]) : '';
+
+      const normRegion = region.toLowerCase().trim();
+      if (normRegion.includes('central')) region = 'Central';
+      else if (normRegion.includes('north') && !normRegion.includes('east')) region = 'North';
+      else if (normRegion.includes('south')) region = 'South';
+      else if (normRegion.includes('east') && !normRegion.includes('north')) region = 'Eastern';
+      else if (normRegion.includes('west')) region = 'Western';
+      else if (normRegion.includes('northeast')) region = 'Northeastern';
+
+      const warrantyType = row[warrantyCol] ? String(row[warrantyCol]) : '';
+      const paymentCondition = row[paymentCol] ? String(row[paymentCol]) : '';
+      const warrantyPeriod = row[warrantyPeriodCol] ? String(row[warrantyPeriodCol]) : '';
+      const warrantyExpiry = row[warrantyExpiryCol] ? String(row[warrantyExpiryCol]) : '';
+
+      let pmTimesTotal = "";
+      for (let c = row.length - 1; c >= monthStartCol; c--) {
+        const val = String(row[c] || '').trim();
+        if (val && !isNaN(Number(val))) {
+          pmTimesTotal = val;
+          break;
+        }
+      }
+
+      let rowHasActiveFuturePM = false;
+
+      for (let col = monthStartCol; col < row.length; col++) {
+        const iteration = row[col] ? String(row[col]).trim() : '';
+        if (iteration) {
+          let year = colYearMap[col] || '';
+          const colYearNum = colYearNumMap[col] || 0;
+          const colMIdx = colMonthIdxMap[col] ?? -1;
+
+          if (colYearNum > currentYearNum || (colYearNum === currentYearNum && colMIdx >= currentMonthIdx)) {
+            rowHasActiveFuturePM = true;
+          }
+
+          const rawMonth = monthRow[col] ? String(monthRow[col]).trim() : '';
+          if (rawMonth.length >= 3) {
+            let month = rawMonth.substring(0, 3);
+            month = month.charAt(0).toUpperCase() + month.slice(1).toLowerCase();
+
+            if (!year) year = currentYearNum.toString();
+
+            let equipmentCategory: "C-Arm" | "Ultrasound" | "Other" = "Other";
+            if (sheet.includes('C-Arm')) equipmentCategory = "C-Arm";
+            else if (sheet.includes('Ultrasound')) equipmentCategory = "Ultrasound";
+            else {
+              const cArmModels = ['bv', 'zenition', 'veradius', 'c-arm', 'pulsera', 'endura'];
+              const modelLower = model.toLowerCase();
+              if (cArmModels.some(m => modelLower.includes(m))) {
+                equipmentCategory = "C-Arm";
+              } else if (modelLower) {
+                equipmentCategory = "Ultrasound";
+              }
+            }
+
+            allRecords.push({
+              sheetName: sheet,
+              hospitalName,
+              sn,
+              model,
+              iteration,
+              pmTimesTotal,
+              warrantyType,
+              region,
+              paymentCondition,
+              warrantyPeriod,
+              warrantyExpiry,
+              month,
+              year,
+              equipmentCategory
+            });
+          }
+        }
+      }
+
+      sheetTotalMachines++;
+      if (rowHasActiveFuturePM) sheetActiveMachines++;
+
+      const normSn = sn.replace(/\s+/g, '').toLowerCase();
+      const hasValidSn = normSn.length >= 3 && normSn !== 'n/a' && normSn !== 'na' && normSn !== 'none' && normSn !== '-';
+      const machineKey = hasValidSn ? `${sheetCategory}::${normSn}` : `${sheet}::row::${i}`;
+
+      const existing = uniqueMachines.get(machineKey);
+      if (!existing) {
+        uniqueMachines.set(machineKey, {
+          category: sheetCategory,
+          hasActivePM: rowHasActiveFuturePM,
+          hasActiveWarranty: sheetPlanGroup === 'Warranty' && rowHasActiveFuturePM,
+          hasActiveContract: sheetPlanGroup === 'Contract' && rowHasActiveFuturePM,
+        });
+      } else {
+        if (rowHasActiveFuturePM) existing.hasActivePM = true;
+        if (sheetPlanGroup === 'Warranty' && rowHasActiveFuturePM) existing.hasActiveWarranty = true;
+        if (sheetPlanGroup === 'Contract' && rowHasActiveFuturePM) existing.hasActiveContract = true;
+      }
+    }
+
+    bySheet.push({
+      sheetName: sheet,
+      category: sheetCategory,
+      planGroup: sheetPlanGroup,
+      totalMachines: sheetTotalMachines,
+      activeMachines: sheetActiveMachines,
+      expiredMachines: Math.max(0, sheetTotalMachines - sheetActiveMachines)
+    });
+  }
+
+  let totalCArm = 0;
+  let totalUltrasound = 0;
+  let activeCArm = 0;
+  let activeUltrasound = 0;
+  let activeWarrantyCArm = 0;
+  let activeWarrantyUltrasound = 0;
+  let activeContractCArm = 0;
+  let activeContractUltrasound = 0;
+
+  uniqueMachines.forEach((m) => {
+    if (m.category === 'C-Arm') {
+      totalCArm++;
+      if (m.hasActivePM) {
+        activeCArm++;
+        if (m.hasActiveContract) activeContractCArm++;
+        else if (m.hasActiveWarranty) activeWarrantyCArm++;
+      }
+    } else {
+      totalUltrasound++;
+      if (m.hasActivePM) {
+        activeUltrasound++;
+        if (m.hasActiveContract) activeContractUltrasound++;
+        else if (m.hasActiveWarranty) activeWarrantyUltrasound++;
+      }
+    }
+  });
+
+  const totalMachines = totalCArm + totalUltrasound;
+  const activeTotal = activeCArm + activeUltrasound;
+  const expiredCArm = Math.max(0, totalCArm - activeCArm);
+  const expiredUltrasound = Math.max(0, totalUltrasound - activeUltrasound);
+  const expiredTotal = expiredCArm + expiredUltrasound;
+
+  return {
+    scheduleRecords: allRecords,
+    fleetSummary: {
+      asOfLabel,
+      totalMachines,
+      totalCArm,
+      totalUltrasound,
+      activeTotal,
+      activeCArm,
+      activeUltrasound,
+      activeWarrantyTotal: activeWarrantyCArm + activeWarrantyUltrasound,
+      activeWarrantyCArm,
+      activeWarrantyUltrasound,
+      activeContractTotal: activeContractCArm + activeContractUltrasound,
+      activeContractCArm,
+      activeContractUltrasound,
+      expiredTotal,
+      expiredCArm,
+      expiredUltrasound,
+      bySheet
+    }
+  };
+};
+
+export const fetchPMScheduleRecords = async (
+  spreadsheetId: string,
+  accessToken: string
+): Promise<import('./types').PMScheduleItem[]> => {
+  const { scheduleRecords } = await fetchPMFleetAndScheduleRecords(spreadsheetId, accessToken);
+  return scheduleRecords;
 };
 
 

@@ -13,7 +13,12 @@ import {
   Pie,
   Cell,
   ComposedChart,
-  Line
+  Line,
+  RadarChart,
+  PolarGrid,
+  PolarAngleAxis,
+  PolarRadiusAxis,
+  Radar
 } from 'recharts';
 import {
   FileSpreadsheet,
@@ -34,13 +39,15 @@ import {
   Award,
   Layers,
   ChevronRight,
-  Search
+  Search,
+  Gauge
 } from 'lucide-react';
 import { ServiceJob, SystemSettings, CMStatusRecord, PMScheduleItem } from '../types';
 import {
   fetchCMStatusRecords,
   fetchCMOnCallRecords,
   fetchPMScheduleRecords,
+  fetchPMAssignmentsFromSheet,
   fetchQuotations,
   QuotationRecord,
   MONTHS
@@ -83,12 +90,14 @@ export default function ServiceReportDashboard({
   const [cmStatusList, setCmStatusList] = useState<CMStatusRecord[]>([]);
   const [cmOnCallList, setCmOnCallList] = useState<CMStatusRecord[]>([]);
   const [pmScheduleList, setPmScheduleList] = useState<PMScheduleItem[]>([]);
+  const [pmAssignmentsMap, setPmAssignmentsMap] = useState<Record<string, string>>({});
   const [quotations, setQuotations] = useState<QuotationRecord[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   // Filters
   const [selectedEngineer, setSelectedEngineer] = useState<string>('All');
-  const [activeReportSection, setActiveReportSection] = useState<'all' | 'engineer' | 'pm' | 'cm' | 'billing' | 'quotation'>('all');
+  const [selectedKpiEngineer, setSelectedKpiEngineer] = useState<string | null>(null);
+  const [activeReportSection, setActiveReportSection] = useState<'all' | 'engineer' | 'pm' | 'cm' | 'billing' | 'quotation' | 'kpi'>('all');
   const [cmBoardSourceFilter, setCmBoardSourceFilter] = useState<'All' | 'CMStatus' | 'CMOnCall'>('All');
   const [selectedQuotationMonth, setSelectedQuotationMonth] = useState<string>('ALL');
   const [selectedQuotationType, setSelectedQuotationType] = useState<'CM' | 'ALL' | 'PM'>('CM');
@@ -113,6 +122,11 @@ export default function ServiceReportDashboard({
           fetchPMScheduleRecords(pmSheetId, accessToken)
             .then(res => setPmScheduleList(res))
             .catch(() => setPmScheduleList([]))
+        );
+        promises.push(
+          fetchPMAssignmentsFromSheet(pmSheetId, accessToken)
+            .then(res => setPmAssignmentsMap(res || {}))
+            .catch(() => setPmAssignmentsMap({}))
         );
       }
 
@@ -724,6 +738,41 @@ export default function ServiceReportDashboard({
     };
   }, [quotations, selectedQuotationMonth, selectedQuotationType, activeMonthYear, periodInfo, cmReport, filteredJobs]);
 
+  // Helper to calculate HH:MM duration in hours
+  const parseTimeRangeHours = (startStr?: string, stopStr?: string): number => {
+    if (!startStr || !stopStr) return 0;
+    const [h1, m1] = String(startStr).split(':').map(Number);
+    const [h2, m2] = String(stopStr).split(':').map(Number);
+    if (isNaN(h1) || isNaN(m1) || isNaN(h2) || isNaN(m2)) return 0;
+    let mins = (h2 * 60 + m2) - (h1 * 60 + m1);
+    if (mins < 0) mins += 24 * 60;
+    return mins > 0 && mins < 1440 ? mins / 60 : 0;
+  };
+
+  // Exact day-level timestamp parser for Call Date vs Service Date SLA
+  const parseExactDayTimestamp = (dateStr?: string): number | null => {
+    const raw = String(dateStr || '').trim();
+    if (!raw) return null;
+    const normYear = (yRaw: number) => {
+      if (yRaw > 2400) return yRaw - 543;
+      if (yRaw < 100) return yRaw >= 60 ? (yRaw + 2500) - 543 : 2000 + yRaw;
+      return yRaw;
+    };
+    const iso = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if (iso) {
+      return new Date(normYear(parseInt(iso[1], 10)), parseInt(iso[2], 10) - 1, parseInt(iso[3], 10)).getTime();
+    }
+    const dmy = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
+    if (dmy) {
+      const p0 = parseInt(dmy[1], 10);
+      const p1 = parseInt(dmy[2], 10);
+      const p2 = parseInt(dmy[3], 10);
+      if (p1 > 12) return new Date(normYear(p2), p0 - 1, p1).getTime();
+      return new Date(normYear(p2), p1 - 1, p0).getTime();
+    }
+    return null;
+  };
+
   // ============================================================================
   // 5. สรุปผลงานช่างแต่ละคนแบบละเอียด (Engineer Individual Performance Matrix)
   // ============================================================================
@@ -743,35 +792,59 @@ export default function ServiceReportDashboard({
       billedCount: number;
       unbilledCount: number;
       revenueGenerated: number;
+      totalCost: number;
       totalServiceHours: number;
       durationJobCount: number;
+      totalTravelHours: number;
+      travelJobCount: number;
       sameDayJobs: number;
       responseTrackedJobs: number;
+      totalResponseDays: number;
+      docLoggedJobs: number;
+      safetyCheckedJobs: number;
+      partsUsedJobs: number;
+      cArmJobs: number;
+      usJobs: number;
+      hospitals: Set<string>;
+      cmSerialCounts: Record<string, number>;
     }> = {};
+
+    const createEmptyMatrixEntry = (eng: string) => ({
+      name: eng,
+      totalJobs: 0,
+      pmTotal: 0,
+      pmDone: 0,
+      cmTotal: 0,
+      cmDone: 0,
+      otherTotal: 0,
+      doneTotal: 0,
+      inProgressTotal: 0,
+      pendingTotal: 0,
+      activeCMBoardTickets: 0,
+      billedCount: 0,
+      unbilledCount: 0,
+      revenueGenerated: 0,
+      totalCost: 0,
+      totalServiceHours: 0,
+      durationJobCount: 0,
+      totalTravelHours: 0,
+      travelJobCount: 0,
+      sameDayJobs: 0,
+      responseTrackedJobs: 0,
+      totalResponseDays: 0,
+      docLoggedJobs: 0,
+      safetyCheckedJobs: 0,
+      partsUsedJobs: 0,
+      cArmJobs: 0,
+      usJobs: 0,
+      hospitals: new Set<string>(),
+      cmSerialCounts: {} as Record<string, number>
+    });
 
     // Seed known engineers from settings
     (settings.engineers || []).forEach(eng => {
       if (selectedEngineer !== 'All' && eng !== selectedEngineer) return;
-      matrix[eng] = {
-        name: eng,
-        totalJobs: 0,
-        pmTotal: 0,
-        pmDone: 0,
-        cmTotal: 0,
-        cmDone: 0,
-        otherTotal: 0,
-        doneTotal: 0,
-        inProgressTotal: 0,
-        pendingTotal: 0,
-        activeCMBoardTickets: 0,
-        billedCount: 0,
-        unbilledCount: 0,
-        revenueGenerated: 0,
-        totalServiceHours: 0,
-        durationJobCount: 0,
-        sameDayJobs: 0,
-        responseTrackedJobs: 0
-      };
+      matrix[eng] = createEmptyMatrixEntry(eng);
     });
 
     filteredJobs.forEach(job => {
@@ -780,45 +853,34 @@ export default function ServiceReportDashboard({
       const isInProg = (job.jobStatus || '').toLowerCase() === 'inprogress';
       const isPend = (job.jobStatus || '').toLowerCase() === 'pending';
 
-      // Calculate process duration hours if logged
-      let jobHours = 0;
-      if (job.processTimeStart && job.processTimeStop) {
-        const [h1, m1] = job.processTimeStart.split(':').map(Number);
-        const [h2, m2] = job.processTimeStop.split(':').map(Number);
-        if (!isNaN(h1) && !isNaN(m1) && !isNaN(h2) && !isNaN(m2)) {
-          let mins = (h2 * 60 + m2) - (h1 * 60 + m1);
-          if (mins < 0) mins += 24 * 60;
-          if (mins > 0 && mins < 1440) {
-            jobHours = mins / 60;
-          }
-        }
-      }
+      const jobHours = parseTimeRangeHours(job.processTimeStart, job.processTimeStop);
+      const travelHours = parseTimeRangeHours(job.travelTimeStart, job.travelTimeStop);
 
-      const isSameDay = job.callDate && job.serviceDate && job.callDate.trim() === job.serviceDate.trim();
+      const callTs = parseExactDayTimestamp(job.callDate);
+      const serviceTs = parseExactDayTimestamp(job.serviceDate);
+      const hasResponseDates = Boolean(job.callDate && job.serviceDate);
+      let responseDays: number | null = null;
+      if (callTs !== null && serviceTs !== null) {
+        responseDays = Math.max(0, Math.round((serviceTs - callTs) / 86400000));
+      } else if (hasResponseDates && job.callDate.trim() === job.serviceDate.trim()) {
+        responseDays = 0;
+      }
+      const isSameDay = responseDays === 0;
+
+      const hasDocLogged = Boolean(job.documentStatus && job.documentStatus !== '-- Select --' && job.documentStatus.trim() !== '');
+      const hasSafetyCheck = (job.safetyQ1 === 'Yes' || job.safetyQ1 === 'N/A') && (job.safetyQ2 === 'Yes' || job.safetyQ2 === 'N/A');
+      const hasParts = Boolean(job.spareParts || job.spareParts2 || job.spareParts3);
+
+      const prod = (job.product || '').toUpperCase();
+      const eq = (job.equipmentName || '').toLowerCase();
+      const isCArm = prod.includes('C-ARM') || ['bv', 'zenition', 'veradius', 'pulsera', 'endura'].some(k => eq.includes(k));
+      const hosp = (job.hospitalName || '').trim();
+      const sn = (job.serialNumber || '').trim();
 
       engs.forEach(eng => {
         if (selectedEngineer !== 'All' && eng !== selectedEngineer) return;
         if (!matrix[eng]) {
-          matrix[eng] = {
-            name: eng,
-            totalJobs: 0,
-            pmTotal: 0,
-            pmDone: 0,
-            cmTotal: 0,
-            cmDone: 0,
-            otherTotal: 0,
-            doneTotal: 0,
-            inProgressTotal: 0,
-            pendingTotal: 0,
-            activeCMBoardTickets: 0,
-            billedCount: 0,
-            unbilledCount: 0,
-            revenueGenerated: 0,
-            totalServiceHours: 0,
-            durationJobCount: 0,
-            sameDayJobs: 0,
-            responseTrackedJobs: 0
-          };
+          matrix[eng] = createEmptyMatrixEntry(eng);
         }
 
         const item = matrix[eng];
@@ -830,6 +892,9 @@ export default function ServiceReportDashboard({
         } else if (job.normalizedType === 'CM') {
           item.cmTotal += 1;
           if (isDone) item.cmDone += 1;
+          if (sn && sn !== '-' && sn.toLowerCase() !== 'n/a') {
+            item.cmSerialCounts[sn] = (item.cmSerialCounts[sn] || 0) + 1;
+          }
         } else {
           item.otherTotal += 1;
         }
@@ -842,16 +907,29 @@ export default function ServiceReportDashboard({
         else if (job.billingStatus === 'ยังไม่ได้วางบิล') item.unbilledCount += 1;
 
         item.revenueGenerated += (job.revenue || 0);
+        item.totalCost += (job.cost || 0);
 
         if (jobHours > 0) {
           item.totalServiceHours += jobHours;
           item.durationJobCount += 1;
         }
+        if (travelHours > 0) {
+          item.totalTravelHours += travelHours;
+          item.travelJobCount += 1;
+        }
 
-        if (job.callDate && job.serviceDate) {
+        if (hasResponseDates && responseDays !== null) {
           item.responseTrackedJobs += 1;
+          item.totalResponseDays += responseDays;
           if (isSameDay) item.sameDayJobs += 1;
         }
+
+        if (hasDocLogged) item.docLoggedJobs += 1;
+        if (hasSafetyCheck) item.safetyCheckedJobs += 1;
+        if (hasParts) item.partsUsedJobs += 1;
+        if (isCArm) item.cArmJobs += 1;
+        else item.usJobs += 1;
+        if (hosp) item.hospitals.add(hosp);
       });
     });
 
@@ -870,13 +948,206 @@ export default function ServiceReportDashboard({
       .filter(e => e.totalJobs > 0 || e.activeCMBoardTickets > 0 || selectedEngineer === e.name)
       .map(e => ({
         ...e,
+        hospitalsServed: e.hospitals.size,
+        netProfit: e.revenueGenerated - e.totalCost,
         completionRate: e.totalJobs > 0 ? Number(((e.doneTotal / e.totalJobs) * 100).toFixed(1)) : 0,
         pmCompletionRate: e.pmTotal > 0 ? Number(((e.pmDone / e.pmTotal) * 100).toFixed(1)) : 0,
+        cmCompletionRate: e.cmTotal > 0 ? Number(((e.cmDone / e.cmTotal) * 100).toFixed(1)) : 0,
         avgHoursPerJob: e.durationJobCount > 0 ? Number((e.totalServiceHours / e.durationJobCount).toFixed(1)) : 0,
-        sameDayPercent: e.responseTrackedJobs > 0 ? Math.round((e.sameDayJobs / e.responseTrackedJobs) * 100) : 0
+        avgTravelHoursPerJob: e.travelJobCount > 0 ? Number((e.totalTravelHours / e.travelJobCount).toFixed(1)) : 0,
+        sameDayPercent: e.responseTrackedJobs > 0 ? Math.round((e.sameDayJobs / e.responseTrackedJobs) * 100) : 0,
+        avgResponseDays: e.responseTrackedJobs > 0 ? Number((e.totalResponseDays / e.responseTrackedJobs).toFixed(1)) : 0,
+        docLoggedPercent: e.totalJobs > 0 ? Math.round((e.docLoggedJobs / e.totalJobs) * 100) : 0,
+        safetyCheckedPercent: e.totalJobs > 0 ? Math.round((e.safetyCheckedJobs / e.totalJobs) * 100) : 0,
+        timeLoggedPercent: e.totalJobs > 0 ? Math.round((e.durationJobCount / e.totalJobs) * 100) : 0
       }))
       .sort((a, b) => b.totalJobs - a.totalJobs || b.doneTotal - a.doneTotal);
   }, [filteredJobs, settings.engineers, cmStatusList, cmOnCallList, selectedEngineer]);
+
+  // ============================================================================
+  // 5B. ระบบวิเคราะห์ KPI ประสิทธิภาพช่างรายบุคคล (Engineer KPI Evaluation & Scoring)
+  // ============================================================================
+  const engineerKpiReport = useMemo(() => {
+    const mergedPmAssignments: Record<string, string> = {
+      ...(settings.pmAssignments || {}),
+      ...pmAssignmentsMap
+    };
+
+    // Count PM Schedule items assigned per engineer in current period
+    const pmAssignedByEngineer: Record<string, number> = {};
+    pmScheduleList.forEach(item => {
+      const yearMatch = !item.year || item.year.includes(periodInfo.year);
+      if (!yearMatch) return;
+      if (!periodInfo.isYearly && (item.month || '').toLowerCase() !== periodInfo.monthShort.toLowerCase()) return;
+      const key = `${item.sn}-${item.month}-${item.year}`;
+      const assigned = (mergedPmAssignments[key] || '').trim();
+      if (assigned) {
+        pmAssignedByEngineer[assigned] = (pmAssignedByEngineer[assigned] || 0) + 1;
+      }
+    });
+
+    // Global team repeat CM serial numbers in current period
+    const periodRepeatSerialSet = new Set<string>();
+    const globalSnCount: Record<string, number> = {};
+    filteredJobs
+      .filter(j => j.normalizedType === 'CM')
+      .forEach(j => {
+        const sn = (j.serialNumber || '').trim();
+        if (!sn || sn === '-' || sn.toLowerCase() === 'n/a') return;
+        globalSnCount[sn] = (globalSnCount[sn] || 0) + 1;
+      });
+    Object.entries(globalSnCount).forEach(([sn, cnt]) => {
+      if (cnt > 1) periodRepeatSerialSet.add(sn);
+    });
+
+    let unassignedJobCount = 0;
+    const namedEngineers = engineerPerformanceMatrix.filter(e => {
+      if (e.name === 'Unassigned') {
+        unassignedJobCount = e.totalJobs;
+        return false;
+      }
+      return true;
+    });
+
+    const scoredEngineers = namedEngineers.map(e => {
+      const pmAssignedPlanCount = pmAssignedByEngineer[e.name] || 0;
+      const backlogCount = e.inProgressTotal + e.pendingTotal + e.activeCMBoardTickets;
+
+      // Repeat CM jobs handled by this engineer (S/N repaired >1 time in period)
+      let repeatCmCount = 0;
+      let trackedCmSnJobs = 0;
+      (Object.entries(e.cmSerialCounts || {}) as Array<[string, number]>).forEach(([sn, count]) => {
+        trackedCmSnJobs += count;
+        if (count > 1 || periodRepeatSerialSet.has(sn)) {
+          repeatCmCount += Math.max(0, count - (count > 1 ? 1 : 0));
+          if (count === 1 && periodRepeatSerialSet.has(sn)) repeatCmCount += 1;
+        }
+      });
+      const firstTimeFixRate = e.cmTotal > 0
+        ? Math.max(0, Number((((e.cmTotal - Math.min(e.cmTotal, repeatCmCount)) / e.cmTotal) * 100).toFixed(1)))
+        : null;
+
+      const billableCount = e.billedCount + e.unbilledCount;
+      const billingRatePercent = billableCount > 0 ? Math.round((e.billedCount / billableCount) * 100) : null;
+
+      // 5 Pillars (0 - 100, null if pillar has no measurable data for this engineer)
+      const pillarCompletion = e.totalJobs > 0 ? e.completionRate : null;
+
+      const pillarSpeed = e.responseTrackedJobs > 0
+        ? Number(Math.max(0, Math.min(100, e.sameDayPercent * 0.7 + Math.max(0, 100 - e.avgResponseDays * 20) * 0.3)).toFixed(1))
+        : null;
+
+      const backlogControlScore = (e.totalJobs + e.activeCMBoardTickets) > 0
+        ? Math.max(0, 100 - (backlogCount / (e.totalJobs + e.activeCMBoardTickets)) * 100)
+        : null;
+      const pillarQualityBacklog = backlogControlScore !== null
+        ? Number((firstTimeFixRate !== null ? (backlogControlScore * 0.5 + firstTimeFixRate * 0.5) : backlogControlScore).toFixed(1))
+        : null;
+
+      const pillarCompliance = e.totalJobs > 0
+        ? Number(((e.docLoggedPercent * 0.5) + (e.safetyCheckedPercent * 0.5)).toFixed(1))
+        : null;
+
+      const pillarBillingTime = e.totalJobs > 0
+        ? Number((billingRatePercent !== null
+            ? (billingRatePercent * 0.7 + e.timeLoggedPercent * 0.3)
+            : e.timeLoggedPercent).toFixed(1))
+        : null;
+
+      // Weighted score normalized dynamically across measurable pillars
+      const weightedComponents: Array<{ score: number | null; weight: number }> = [
+        { score: pillarCompletion, weight: 0.30 },
+        { score: pillarSpeed, weight: 0.25 },
+        { score: pillarQualityBacklog, weight: 0.20 },
+        { score: pillarCompliance, weight: 0.15 },
+        { score: pillarBillingTime, weight: 0.10 }
+      ];
+
+      let activeWeightSum = 0;
+      let weightedSum = 0;
+      weightedComponents.forEach(c => {
+        if (c.score !== null) {
+          weightedSum += c.score * c.weight;
+          activeWeightSum += c.weight;
+        }
+      });
+
+      const kpiScore = e.totalJobs > 0 && activeWeightSum > 0
+        ? Number((weightedSum / activeWeightSum).toFixed(1))
+        : 0;
+
+      const kpiTier: { label: string; colorClass: string; grade: string } =
+        e.totalJobs === 0
+          ? { label: 'ไม่มีงานในงวด', colorClass: 'text-slate-500', grade: '-' }
+          : kpiScore >= 85
+            ? { label: 'ดีเยี่ยม (Exceeds)', colorClass: 'text-emerald-700', grade: 'A' }
+            : kpiScore >= 70
+              ? { label: 'ตามเป้าหมาย (On Target)', colorClass: 'text-blue-700', grade: 'B' }
+              : { label: 'ต้องติดตาม (Needs Review)', colorClass: 'text-rose-700', grade: 'C' };
+
+      return {
+        ...e,
+        pmAssignedPlanCount,
+        backlogCount,
+        repeatCmCount,
+        trackedCmSnJobs,
+        firstTimeFixRate,
+        billableCount,
+        billingRatePercent,
+        pillars: {
+          completion: pillarCompletion ?? 0,
+          speed: pillarSpeed ?? 0,
+          qualityBacklog: pillarQualityBacklog ?? 0,
+          compliance: pillarCompliance ?? 0,
+          billingTime: pillarBillingTime ?? 0,
+          hasSpeedData: pillarSpeed !== null
+        },
+        kpiScore,
+        kpiTier
+      };
+    });
+
+    const activeEngineers = scoredEngineers.filter(e => e.totalJobs > 0);
+    const leaderboard = [...activeEngineers].sort(
+      (a, b) => b.kpiScore - a.kpiScore || b.doneTotal - a.doneTotal || b.totalJobs - a.totalJobs
+    );
+    const inactiveEngineers = scoredEngineers.filter(e => e.totalJobs === 0);
+    const allOrdered = [...leaderboard, ...inactiveEngineers];
+
+    const avgOf = (vals: number[]) => vals.length > 0 ? Number((vals.reduce((s, v) => s + v, 0) / vals.length).toFixed(1)) : 0;
+
+    const speedTracked = activeEngineers.filter(e => e.responseTrackedJobs > 0);
+    const cmTracked = activeEngineers.filter(e => e.firstTimeFixRate !== null);
+    const hoursTracked = activeEngineers.filter(e => e.durationJobCount > 0);
+
+    const teamAverages = {
+      activeEngineerCount: activeEngineers.length,
+      avgKpiScore: avgOf(activeEngineers.map(e => e.kpiScore)),
+      avgCompletionRate: avgOf(activeEngineers.map(e => e.completionRate)),
+      avgSameDayPercent: avgOf(speedTracked.map(e => e.sameDayPercent)),
+      avgResponseDays: avgOf(speedTracked.map(e => e.avgResponseDays)),
+      avgFirstTimeFixRate: cmTracked.length > 0 ? avgOf(cmTracked.map(e => e.firstTimeFixRate as number)) : 100,
+      avgCompliancePercent: avgOf(activeEngineers.map(e => e.pillars.compliance)),
+      avgProcessHours: avgOf(hoursTracked.map(e => e.avgHoursPerJob)),
+      totalFieldHours: Number(activeEngineers.reduce((s, e) => s + e.totalServiceHours, 0).toFixed(1)),
+      totalBacklog: activeEngineers.reduce((s, e) => s + e.backlogCount, 0),
+      pillarAvgs: {
+        completion: avgOf(activeEngineers.map(e => e.pillars.completion)),
+        speed: speedTracked.length > 0 ? avgOf(speedTracked.map(e => e.pillars.speed)) : 0,
+        qualityBacklog: avgOf(activeEngineers.map(e => e.pillars.qualityBacklog)),
+        compliance: avgOf(activeEngineers.map(e => e.pillars.compliance)),
+        billingTime: avgOf(activeEngineers.map(e => e.pillars.billingTime))
+      }
+    };
+
+    return {
+      leaderboard,
+      allOrdered,
+      unassignedJobCount,
+      topPerformer: leaderboard[0] || null,
+      teamAverages
+    };
+  }, [engineerPerformanceMatrix, pmScheduleList, pmAssignmentsMap, settings.pmAssignments, periodInfo, filteredJobs]);
 
   // ============================================================================
   // 6. ข้อมูลวิเคราะห์เพิ่มเติม (Executive Insights & Recommendations)
@@ -1003,6 +1274,37 @@ export default function ServiceReportDashboard({
     const wsQuote = XLSX.utils.json_to_sheet(quoteData);
     XLSX.utils.book_append_sheet(wb, wsQuote, '5_สรุปใบเสนอราคา_CM');
 
+    // Sheet 6: Engineer KPI Evaluation Scorecard
+    const kpiData = engineerKpiReport.allOrdered.map((e, idx) => ({
+      'อันดับ KPI': e.totalJobs > 0 ? idx + 1 : '-',
+      'ชื่อช่าง (Engineer)': e.name,
+      'คะแนน KPI รวม (0-100)': e.totalJobs > 0 ? e.kpiScore : '-',
+      'เกรด / ระดับประเมิน': e.kpiTier.label,
+      'งานทั้งหมดในงวด': e.totalJobs,
+      'งานเสร็จรวม (Done)': e.doneTotal,
+      '% ปิดงานรวม': `${e.completionRate}%`,
+      'PM (เสร็จ/เปิดงาน)': `${e.pmDone}/${e.pmTotal}`,
+      'แผน PM ที่ได้รับมอบหมาย': e.pmAssignedPlanCount,
+      'CM (เสร็จ/เปิดงาน)': `${e.cmDone}/${e.cmTotal}`,
+      'First-Time Fix %': e.firstTimeFixRate !== null ? `${e.firstTimeFixRate}%` : '-',
+      'Same-Day SLA %': e.responseTrackedJobs > 0 ? `${e.sameDayPercent}%` : '-',
+      'ตอบสนองเฉลี่ย (วัน)': e.responseTrackedJobs > 0 ? e.avgResponseDays : '-',
+      'เวลาหน้างานเฉลี่ย (ชม./งาน)': e.durationJobCount > 0 ? e.avgHoursPerJob : '-',
+      'เวลาเดินทางเฉลี่ย (ชม./งาน)': e.travelJobCount > 0 ? e.avgTravelHoursPerJob : '-',
+      'ชั่วโมงหน้างานรวม (ชม.)': Number(e.totalServiceHours.toFixed(1)),
+      '% บันทึกเอกสารครบ': `${e.docLoggedPercent}%`,
+      '% Safety Check': `${e.safetyCheckedPercent}%`,
+      'งานค้างสะสม (Tracker+Board)': e.backlogCount,
+      'โรงพยาบาลที่ดูแล (แห่ง)': e.hospitalsServed,
+      'C-Arm / Ultrasound': `${e.cArmJobs} / ${e.usJobs}`,
+      'งานเบิกเปลี่ยนอะไหล่': e.partsUsedJobs,
+      '% วางบิลเรียบร้อย': e.billingRatePercent !== null ? `${e.billingRatePercent}%` : '-',
+      'รายได้รวม (บาท)': e.revenueGenerated,
+      'กำไรสุทธิ (บาท)': e.netProfit
+    }));
+    const wsKpi = XLSX.utils.json_to_sheet(kpiData);
+    XLSX.utils.book_append_sheet(wb, wsKpi, '6_KPI_วัดผลช่าง');
+
     const dateStamp = new Date().toISOString().slice(0, 10);
     XLSX.writeFile(wb, `Service_Summary_Report_${activeMonthYear}_${dateStamp}.xlsx`);
   };
@@ -1096,6 +1398,7 @@ export default function ServiceReportDashboard({
       <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-slate-200/80 rounded-lg border border-slate-300/80 w-fit">
         {[
           { id: 'all', label: 'ดูรายงานทั้งหมด (All Sections)' },
+          { id: 'kpi', label: 'KPI วัดประสิทธิภาพช่าง' },
           { id: 'pm', label: '1. สรุปงาน PM & รายช่าง' },
           { id: 'cm', label: '2. สรุปงานซ่อม CM & สถานะ' },
           { id: 'billing', label: '3. สรุปการวางบิล (Billing)' },
@@ -2114,6 +2417,452 @@ export default function ServiceReportDashboard({
           </div>
         </section>
       )}
+      {/* =====================================================================
+          SECTION 7: KPI วัดประสิทธิภาพการทำงานของช่างรายบุคคล (Engineer KPI Scorecard)
+      ===================================================================== */}
+      {(activeReportSection === 'all' || activeReportSection === 'kpi') && (() => {
+        const activeTargetKpi =
+          engineerKpiReport.allOrdered.find(e => e.name === selectedKpiEngineer) ||
+          engineerKpiReport.leaderboard[0] ||
+          engineerKpiReport.allOrdered[0] ||
+          null;
+
+        const radarData = activeTargetKpi
+          ? [
+              {
+                pillar: 'ปิดงานสำเร็จ (30%)',
+                engineer: activeTargetKpi.pillars.completion,
+                teamAvg: engineerKpiReport.teamAverages.pillarAvgs.completion
+              },
+              {
+                pillar: 'เข้างานไว SLA (25%)',
+                engineer: activeTargetKpi.pillars.hasSpeedData ? activeTargetKpi.pillars.speed : 0,
+                teamAvg: engineerKpiReport.teamAverages.pillarAvgs.speed
+              },
+              {
+                pillar: 'คุณภาพ/คุมค้าง (20%)',
+                engineer: activeTargetKpi.pillars.qualityBacklog,
+                teamAvg: engineerKpiReport.teamAverages.pillarAvgs.qualityBacklog
+              },
+              {
+                pillar: 'เอกสาร/Safety (15%)',
+                engineer: activeTargetKpi.pillars.compliance,
+                teamAvg: engineerKpiReport.teamAverages.pillarAvgs.compliance
+              },
+              {
+                pillar: 'วางบิล/บันทึกเวลา (10%)',
+                engineer: activeTargetKpi.pillars.billingTime,
+                teamAvg: engineerKpiReport.teamAverages.pillarAvgs.billingTime
+              }
+            ]
+          : [];
+
+        return (
+          <section className="bg-white rounded-lg border border-slate-200 p-6 shadow-sm space-y-6">
+            {/* Section Header */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+              <div className="flex items-start gap-3">
+                <Gauge className="w-5 h-5 text-blue-600 mt-0.5 shrink-0" />
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    KPI วัดประสิทธิภาพการทำงานของช่างรายบุคคล (Engineer KPI Scorecard)
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    คำนวณจากข้อมูลจริง 5 มิติ: อัตราปิดงาน PM/CM (30%) · ความเร็วตอบสนอง Call-to-Service (25%) · คุณภาพซ่อมจบครั้งเดียว & งานค้าง (20%) · เอกสาร/Safety (15%) · วินัยวางบิล/ลงเวลา (10%)
+                  </p>
+                </div>
+              </div>
+              <div className="text-xs text-slate-500 font-mono tabular-nums">
+                ประเมินช่างที่มีงานในงวด <strong className="text-slate-900">{engineerKpiReport.teamAverages.activeEngineerCount}</strong> ท่าน
+                {engineerKpiReport.unassignedJobCount > 0 && (
+                  <span className="text-amber-700 ml-2">· ยังไม่ระบุชื่อช่าง {engineerKpiReport.unassignedJobCount} งาน</span>
+                )}
+              </div>
+            </div>
+
+            {/* Team Benchmark Summary Strip (Single-Elevation Hairline Grid) */}
+            <div className="grid grid-cols-2 md:grid-cols-5 border border-slate-200 rounded-lg divide-y md:divide-y-0 md:divide-x divide-slate-200 bg-slate-50/40">
+              <div className="p-4">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">คะแนน KPI เฉลี่ยทีม</div>
+                <div className="mt-1 flex items-baseline gap-1.5">
+                  <span className="text-2xl font-black font-mono tabular-nums text-slate-900">
+                    {engineerKpiReport.teamAverages.avgKpiScore}
+                  </span>
+                  <span className="text-xs text-slate-500 font-mono">/ 100</span>
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  ปิดงานเฉลี่ย <span className="font-mono font-semibold text-slate-700">{engineerKpiReport.teamAverages.avgCompletionRate}%</span>
+                </div>
+              </div>
+
+              <div className="p-4">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Top KPI ในงวดนี้</div>
+                <div className="mt-1 text-base font-bold text-slate-900 truncate" title={engineerKpiReport.topPerformer?.name || '-'}>
+                  {engineerKpiReport.topPerformer ? engineerKpiReport.topPerformer.name : '-'}
+                </div>
+                <div className="text-[11px] text-emerald-700 font-mono font-semibold mt-1 tabular-nums">
+                  {engineerKpiReport.topPerformer
+                    ? `${engineerKpiReport.topPerformer.kpiScore} คะแนน · ${engineerKpiReport.topPerformer.doneTotal}/${engineerKpiReport.topPerformer.totalJobs} งาน`
+                    : 'ยังไม่มีข้อมูล'}
+                </div>
+              </div>
+
+              <div className="p-4">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">เข้างานวันเดียวเฉลี่ย</div>
+                <div className="mt-1 flex items-baseline gap-1.5">
+                  <span className="text-2xl font-black font-mono tabular-nums text-blue-700">
+                    {engineerKpiReport.teamAverages.avgSameDayPercent}%
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  ตอบสนองเฉลี่ย <span className="font-mono font-semibold text-slate-700">{engineerKpiReport.teamAverages.avgResponseDays}</span> วัน
+                </div>
+              </div>
+
+              <div className="p-4">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">First-Time Fix (CM)</div>
+                <div className="mt-1 flex items-baseline gap-1.5">
+                  <span className="text-2xl font-black font-mono tabular-nums text-emerald-700">
+                    {engineerKpiReport.teamAverages.avgFirstTimeFixRate}%
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  งานค้างรวมทีม <span className="font-mono font-semibold text-rose-600">{engineerKpiReport.teamAverages.totalBacklog}</span> รายการ
+                </div>
+              </div>
+
+              <div className="p-4 col-span-2 md:col-span-1">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">เอกสาร & Safety เฉลี่ย</div>
+                <div className="mt-1 flex items-baseline gap-1.5">
+                  <span className="text-2xl font-black font-mono tabular-nums text-slate-900">
+                    {engineerKpiReport.teamAverages.avgCompliancePercent}%
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  ชั่วโมงหน้างานรวม <span className="font-mono font-semibold text-slate-700">{engineerKpiReport.teamAverages.totalFieldHours}</span> ชม.
+                </div>
+              </div>
+            </div>
+
+            {/* Interactive Split View: Leaderboard Table + Selected Engineer 5-Pillar Radar Scorecard */}
+            {engineerKpiReport.allOrdered.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400 border border-slate-200 rounded-lg">
+                ไม่พบข้อมูลงานช่างสำหรับคำนวณ KPI ในงวดที่เลือก
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+                {/* Left: Engineer KPI Leaderboard (7 cols) */}
+                <div className="xl:col-span-7 border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800">
+                      อันดับคะแนน KPI ประจำงวด (คลิกแถวเพื่อดูวิเคราะห์รายบุคคล)
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      เกณฑ์: A ≥ 85 · B 70–84 · C &lt; 70
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100/80 text-slate-600 border-b border-slate-200 font-bold">
+                          <th className="py-2.5 px-3 w-10">#</th>
+                          <th className="py-2.5 px-3">ชื่อช่าง</th>
+                          <th className="py-2.5 px-3 w-40">KPI Score</th>
+                          <th className="py-2.5 px-3 text-right">ปิดงาน</th>
+                          <th className="py-2.5 px-3 text-right">SLA วันเดียว</th>
+                          <th className="py-2.5 px-3 text-right">เวลาเฉลี่ย</th>
+                          <th className="py-2.5 px-3 text-right">ค้างสะสม</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {engineerKpiReport.allOrdered.map((eng, idx) => {
+                          const isSelected = activeTargetKpi?.name === eng.name;
+                          const barColor =
+                            eng.totalJobs === 0
+                              ? 'bg-slate-300'
+                              : eng.kpiScore >= 85
+                                ? 'bg-emerald-600'
+                                : eng.kpiScore >= 70
+                                  ? 'bg-blue-600'
+                                  : 'bg-rose-600';
+
+                          return (
+                            <tr
+                              key={eng.name}
+                              onClick={() => setSelectedKpiEngineer(eng.name)}
+                              className={`cursor-pointer transition-colors ${
+                                isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">
+                                {eng.totalJobs > 0 ? idx + 1 : '-'}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="font-bold text-slate-900 whitespace-nowrap">{eng.name}</div>
+                                <div className={`text-[11px] font-semibold ${eng.kpiTier.colorClass}`}>
+                                  {eng.kpiTier.grade !== '-' ? `ระดับ ${eng.kpiTier.grade} · ` : ''}
+                                  {eng.kpiTier.label}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="flex items-center justify-between font-mono tabular-nums mb-1">
+                                  <span className="font-black text-slate-900">
+                                    {eng.totalJobs > 0 ? eng.kpiScore : '-'}
+                                  </span>
+                                  <span className="text-[11px] text-slate-400">
+                                    {eng.totalJobs > 0 ? `${eng.doneTotal}/${eng.totalJobs} งาน` : '0 งาน'}
+                                  </span>
+                                </div>
+                                <div className="w-full h-1.5 bg-slate-100 rounded-sm overflow-hidden">
+                                  <div
+                                    className={`h-full ${barColor} transition-all duration-300`}
+                                    style={{ width: `${Math.min(100, eng.kpiScore)}%` }}
+                                  />
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-800">
+                                {eng.totalJobs > 0 ? `${eng.completionRate}%` : '-'}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                                {eng.responseTrackedJobs > 0 ? `${eng.sameDayPercent}%` : '-'}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                                {eng.durationJobCount > 0 ? `${eng.avgHoursPerJob} ชม.` : '-'}
+                              </td>
+                              <td className={`py-2.5 px-3 text-right font-mono tabular-nums font-bold ${
+                                eng.backlogCount > 0 ? 'text-rose-600' : 'text-slate-400'
+                              }`}>
+                                {eng.backlogCount}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Right: Selected Engineer 5-Pillar Radar & Individual Diagnostic (5 cols) */}
+                {activeTargetKpi && (
+                  <div className="xl:col-span-5 border border-slate-200 rounded-lg p-5 space-y-4">
+                    <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
+                      <div>
+                        <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+                          ผลวิเคราะห์ KPI รายบุคคลเทียบค่าเฉลี่ยทีม
+                        </div>
+                        <h3 className="text-lg font-bold text-slate-900 mt-0.5">{activeTargetKpi.name}</h3>
+                        <p className={`text-xs font-semibold ${activeTargetKpi.kpiTier.colorClass}`}>
+                          {activeTargetKpi.kpiTier.grade !== '-'
+                            ? `เกรด ${activeTargetKpi.kpiTier.grade} · ${activeTargetKpi.kpiTier.label}`
+                            : activeTargetKpi.kpiTier.label}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-3xl font-black font-mono tabular-nums text-slate-900">
+                          {activeTargetKpi.totalJobs > 0 ? activeTargetKpi.kpiScore : '-'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          เฉลี่ยทีม {engineerKpiReport.teamAverages.avgKpiScore}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 5-Pillar Radar Chart */}
+                    <div className="h-60 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <RadarChart cx="50%" cy="50%" outerRadius="72%" data={radarData}>
+                          <PolarGrid stroke="#e2e8f0" />
+                          <PolarAngleAxis dataKey="pillar" tick={{ fill: '#475569', fontSize: 10, fontWeight: 600 }} />
+                          <PolarRadiusAxis angle={90} domain={[0, 100]} tick={{ fill: '#94a3b8', fontSize: 9 }} />
+                          <Radar
+                            name={activeTargetKpi.name}
+                            dataKey="engineer"
+                            stroke="#2563eb"
+                            fill="#3b82f6"
+                            fillOpacity={0.28}
+                            strokeWidth={2}
+                          />
+                          <Radar
+                            name="ค่าเฉลี่ยทีม"
+                            dataKey="teamAvg"
+                            stroke="#64748b"
+                            fill="#94a3b8"
+                            fillOpacity={0.12}
+                            strokeDasharray="4 4"
+                            strokeWidth={1.5}
+                          />
+                          <Legend wrapperStyle={{ fontSize: '11px' }} />
+                          <Tooltip contentStyle={{ fontSize: '12px', borderRadius: '6px' }} />
+                        </RadarChart>
+                      </ResponsiveContainer>
+                    </div>
+
+                    {/* Detailed Real Metrics Grid (Hairline Dividers, Zero Nested Cards) */}
+                    <div className="grid grid-cols-2 gap-x-6 gap-y-2.5 pt-3 border-t border-slate-100 text-xs">
+                      <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                        <span className="text-slate-500">PM (เสร็จ / เปิดงาน)</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
+                          {activeTargetKpi.pmDone} / {activeTargetKpi.pmTotal}
+                          {activeTargetKpi.pmAssignedPlanCount > 0 ? ` (แผน ${activeTargetKpi.pmAssignedPlanCount})` : ''}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                        <span className="text-slate-500">CM (เสร็จ / เปิดงาน)</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
+                          {activeTargetKpi.cmDone} / {activeTargetKpi.cmTotal}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                        <span className="text-slate-500">ตอบสนองเฉลี่ย (SLA)</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
+                          {activeTargetKpi.responseTrackedJobs > 0
+                            ? `${activeTargetKpi.avgResponseDays} วัน (${activeTargetKpi.sameDayPercent}%)`
+                            : '-'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                        <span className="text-slate-500">First-Time Fix (CM)</span>
+                        <span className="font-mono tabular-nums font-bold text-emerald-700">
+                          {activeTargetKpi.firstTimeFixRate !== null ? `${activeTargetKpi.firstTimeFixRate}%` : '-'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                        <span className="text-slate-500">เวลาหน้างาน / เดินทาง</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
+                          {activeTargetKpi.durationJobCount > 0 ? `${activeTargetKpi.avgHoursPerJob}` : '-'} / {activeTargetKpi.travelJobCount > 0 ? `${activeTargetKpi.avgTravelHoursPerJob}` : '-'} ชม.
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                        <span className="text-slate-500">ชั่วโมงหน้างานรวม</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
+                          {activeTargetKpi.totalServiceHours.toFixed(1)} ชม.
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                        <span className="text-slate-500">เอกสาร / Safety Check</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
+                          {activeTargetKpi.docLoggedPercent}% / {activeTargetKpi.safetyCheckedPercent}%
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                        <span className="text-slate-500">โรงพยาบาลที่ดูแล</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
+                          {activeTargetKpi.hospitalsServed} แห่ง
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                        <span className="text-slate-500">C-Arm / Ultrasound</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
+                          {activeTargetKpi.cArmJobs} / {activeTargetKpi.usJobs}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between py-1 border-b border-slate-100">
+                        <span className="text-slate-500">วางบิลแล้ว / งานอะไหล่</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
+                          {activeTargetKpi.billingRatePercent !== null ? `${activeTargetKpi.billingRatePercent}%` : '-'} · {activeTargetKpi.partsUsedJobs} งาน
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between py-1 col-span-2">
+                        <span className="text-slate-500">รายได้สร้างได้ / กำไรสุทธิ (Revenue - Cost)</span>
+                        <span className="font-mono tabular-nums font-bold text-slate-900">
+                          {formatTHB(activeTargetKpi.revenueGenerated)} · สุทธิ {formatTHB(activeTargetKpi.netProfit)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Full Detailed Multi-Dimension KPI Comparison Table */}
+            {engineerKpiReport.allOrdered.length > 0 && (
+              <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">
+                    ตารางตัวชี้วัด KPI เชิงลึกครบทุกหัวข้อ (Full Engineer KPI Breakdown)
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    อ้างอิงข้อมูล Call Center Record / PM Schedule / CM Status Board
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-700 border-b border-slate-200 font-bold whitespace-nowrap">
+                        <th className="py-2.5 px-3">ชื่อช่าง</th>
+                        <th className="py-2.5 px-3 text-right">KPI</th>
+                        <th className="py-2.5 px-3 text-right">ปิดงานรวม</th>
+                        <th className="py-2.5 px-3 text-right">PM (เสร็จ/รวม/แผน)</th>
+                        <th className="py-2.5 px-3 text-right">CM First-Time Fix</th>
+                        <th className="py-2.5 px-3 text-right">ตอบสนอง (วัน/วันเดียว)</th>
+                        <th className="py-2.5 px-3 text-right">หน้างาน / เดินทาง</th>
+                        <th className="py-2.5 px-3 text-right">เอกสาร / Safety</th>
+                        <th className="py-2.5 px-3 text-right">รพ. / อะไหล่</th>
+                        <th className="py-2.5 px-3 text-right">วางบิล %</th>
+                        <th className="py-2.5 px-3 text-right">รายได้ (สุทธิ)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {engineerKpiReport.allOrdered.map(eng => (
+                        <tr
+                          key={`kpi-detail-${eng.name}`}
+                          onClick={() => setSelectedKpiEngineer(eng.name)}
+                          className={`cursor-pointer hover:bg-slate-50 ${
+                            activeTargetKpi?.name === eng.name ? 'bg-blue-50/40' : ''
+                          }`}
+                        >
+                          <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">
+                            {eng.name}
+                          </td>
+                          <td className={`py-2.5 px-3 text-right font-mono tabular-nums font-black ${eng.kpiTier.colorClass}`}>
+                            {eng.totalJobs > 0 ? eng.kpiScore : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            <span className="font-bold text-slate-900">{eng.completionRate}%</span>
+                            <span className="text-slate-400 ml-1">({eng.doneTotal}/{eng.totalJobs})</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-blue-700">
+                            {eng.pmDone}/{eng.pmTotal}/{eng.pmAssignedPlanCount}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-emerald-700">
+                            {eng.firstTimeFixRate !== null ? `${eng.firstTimeFixRate}%` : '-'}
+                            {eng.repeatCmCount > 0 && (
+                              <span className="text-rose-600 ml-1">(ซ้ำ {eng.repeatCmCount})</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                            {eng.responseTrackedJobs > 0
+                              ? `${eng.avgResponseDays} วัน · ${eng.sameDayPercent}%`
+                              : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                            {eng.durationJobCount > 0 ? `${eng.avgHoursPerJob}h` : '-'} / {eng.travelJobCount > 0 ? `${eng.avgTravelHoursPerJob}h` : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                            {eng.docLoggedPercent}% / {eng.safetyCheckedPercent}%
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                            {eng.hospitalsServed} รพ. · {eng.partsUsedJobs} งาน
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-800">
+                            {eng.billingRatePercent !== null ? `${eng.billingRatePercent}%` : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                            <span className="font-bold">{formatTHB(eng.revenueGenerated)}</span>
+                            <span className="text-slate-400 text-[11px] block">
+                              สุทธิ {formatTHB(eng.netProfit)}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </section>
+        );
+      })()}
     </div>
   );
 }

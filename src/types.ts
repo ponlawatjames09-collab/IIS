@@ -107,6 +107,35 @@ export interface PMScheduleItem {
   region?: string;
 }
 
+export interface PMFleetSheetStat {
+  sheetName: string;
+  category: 'C-Arm' | 'Ultrasound';
+  planGroup: 'Warranty' | 'Contract';
+  totalMachines: number;
+  activeMachines: number;
+  expiredMachines: number;
+}
+
+export interface PMFleetSummary {
+  asOfLabel: string;
+  totalMachines: number;
+  totalCArm: number;
+  totalUltrasound: number;
+  activeTotal: number;
+  activeCArm: number;
+  activeUltrasound: number;
+  activeWarrantyTotal: number;
+  activeWarrantyCArm: number;
+  activeWarrantyUltrasound: number;
+  activeContractTotal: number;
+  activeContractCArm: number;
+  activeContractUltrasound: number;
+  expiredTotal: number;
+  expiredCArm: number;
+  expiredUltrasound: number;
+  bySheet: PMFleetSheetStat[];
+}
+
 
 export interface DispatchRecord {
   id: string;
