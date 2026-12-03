@@ -3,7 +3,7 @@ import { User } from 'firebase/auth';
 import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle, PackageCheck, Download } from 'lucide-react';
 import { initAuth, googleSignIn, handleSignOut, getAccessToken } from './firebase';
 import { ServiceJob, SystemSettings, CMStatusRecord } from './types';
-import { fetchMonthlyJobs, fetchYearlyJobs, appendJobToSheet, updateJobInSheet, generateNextJobNumber, MONTHS } from './sheetsService';
+import { fetchMonthlyJobs, fetchYearlyJobs, appendJobToSheet, updateJobInSheet, generateNextJobNumber, ensureBillingContactHeadersAllMonths, MONTHS } from './sheetsService';
 import { BRIDGE_TOKEN_SENTINEL, isBridgeToken, setGoogleBridgeConfig } from './googleBridgeClient';
 
 // Import our modular components
@@ -405,6 +405,7 @@ export default function App() {
   useEffect(() => {
     if (isStandaloneIrrsReturn) return;
     if (effectiveToken && settings.spreadsheetId) {
+      ensureBillingContactHeadersAllMonths(settings.spreadsheetId, effectiveToken);
       loadYearlyJobs();
     } else {
       setYearlyJobs([]);

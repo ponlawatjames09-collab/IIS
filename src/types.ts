@@ -43,6 +43,9 @@ export interface ServiceJob {
   sparePartRemark3?: string;
   billingStatus?: string;
   invoiceNumber?: string; // Column AS: Invoice
+  contractNumber?: string; // Column AT: เลขที่สัญญา
+  billingOfficerName?: string; // Column AU: ชื่อเจ้าหน้าที่วางบิล
+  billingOfficerPhone?: string; // Column AV: เบอร์โทร
   travelTimeStart?: string;
   travelTimeStop?: string;
   processTimeStart?: string;

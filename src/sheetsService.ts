@@ -6,7 +6,7 @@ const HEADERS = [
   "Hospital Name", "Department", "Equipment Name", "Serial Number", "Equipment Type", 
   "Problem Description", "Safety Q1", "Safety Q2", "Customer Name", "Customer Phone", 
   "Building Floor", "Engineer Name", "Service Date", "Warranty Status", "Remark", 
-  "Document Status", "Revenue", "Cost", "Product", "Is Repair", "Is Complain", "Spare Parts", "Spare Part Serial/12NC", "Spare Part Description", "Spare Part Remark", "Billing Status", "Engineer 2", "Engineer 3", "Engineer 4", "Spare Parts 2", "Spare Part 2 Serial/12NC", "Spare Part 2 Description", "Spare Part 2 Remark", "Travel Time Start", "Travel Time Stop", "Process Time Start", "Process Time Stop", "Process Description", "Spare Parts 3", "Invoice", "Spare Part 3 Serial/12NC", "Spare Part 3 Description", "Spare Part 3 Remark"
+  "Document Status", "Revenue", "Cost", "Product", "Is Repair", "Is Complain", "Spare Parts", "Spare Part Serial/12NC", "Spare Part Description", "Spare Part Remark", "Billing Status", "Engineer 2", "Engineer 3", "Engineer 4", "Spare Parts 2", "Spare Part 2 Serial/12NC", "Spare Part 2 Description", "Spare Part 2 Remark", "Travel Time Start", "Travel Time Stop", "Process Time Start", "Process Time Stop", "Process Description", "Spare Parts 3", "Invoice", "เลขที่สัญญา", "ชื่อเจ้าหน้าที่วางบิล", "เบอร์โทร", "Spare Part 3 Serial/12NC", "Spare Part 3 Description", "Spare Part 3 Remark"
 ];
 
 export const MONTHS = [
@@ -378,9 +378,12 @@ export const mapRowToJob = (row: any[]): ServiceJob => {
     processDescription: row[42] ? String(row[42]) : (row[46] ? String(row[46]) : ''),
     spareParts3: row[43] ? String(row[43]) : '',
     invoiceNumber: row[44] ? String(row[44]) : '',
-    sparePartSerial3: row[45] ? String(row[45]) : '',
-    sparePartDescription3: row[46] ? String(row[46]) : '',
-    sparePartRemark3: row[47] ? String(row[47]) : '',
+    contractNumber: row[45] ? String(row[45]) : '',
+    billingOfficerName: row[46] ? String(row[46]) : '',
+    billingOfficerPhone: row[47] ? String(row[47]) : '',
+    sparePartSerial3: row[48] ? String(row[48]) : '',
+    sparePartDescription3: row[49] ? String(row[49]) : '',
+    sparePartRemark3: row[50] ? String(row[50]) : '',
   };
 };
 
@@ -435,6 +438,9 @@ export const mapJobToRow = (job: ServiceJob): any[] => {
     job.processDescription || '',
     job.spareParts3 || '',
     job.invoiceNumber || '',
+    job.contractNumber || '',
+    job.billingOfficerName || '',
+    job.billingOfficerPhone || '',
     job.sparePartSerial3 || '',
     job.sparePartDescription3 || '',
     job.sparePartRemark3 || ''
@@ -509,6 +515,72 @@ export const fetchMonthlyJobs = async (
   return res.values.map(mapRowToJob);
 };
 
+const syncedBillingHeadersSpreadsheets = new Set<string>();
+
+/**
+ * Ensures columns AT (เลขที่สัญญา), AU (ชื่อเจ้าหน้าที่วางบิล), and AV (เบอร์โทร)
+ * headers exist across all existing monthly tabs (JAN2026-DEC2026) in the spreadsheet.
+ */
+export const ensureBillingContactHeadersAllMonths = async (
+  spreadsheetId: string,
+  accessToken: string
+): Promise<void> => {
+  if (!spreadsheetId || !accessToken) return;
+  if (syncedBillingHeadersSpreadsheets.has(spreadsheetId)) return;
+
+  try {
+    const metaData = await sheetsGetMeta(spreadsheetId, accessToken);
+    const existingTitles = new Set(
+      (metaData.sheets || []).map((s: any) => String(s.properties?.title || '').trim())
+    );
+
+    const targetMonths = MONTHS.filter(m => existingTitles.has(m));
+    if (targetMonths.length === 0) {
+      syncedBillingHeadersSpreadsheets.add(spreadsheetId);
+      return;
+    }
+
+    const ranges = targetMonths.map(m => `${m}!AT1:AY1`);
+    const data = await sheetsBatchGetValues(spreadsheetId, ranges, accessToken);
+    const valueRanges = data.valueRanges || [];
+
+    const expectedAtToAv = ["เลขที่สัญญา", "ชื่อเจ้าหน้าที่วางบิล", "เบอร์โทร"];
+    const expectedAwToAy = ["Spare Part 3 Serial/12NC", "Spare Part 3 Description", "Spare Part 3 Remark"];
+
+    const updatePromises: Promise<any>[] = [];
+
+    targetMonths.forEach((monthTitle, idx) => {
+      const row = valueRanges[idx]?.values?.[0] || [];
+      const atVal = String(row[0] || '').trim();
+      const auVal = String(row[1] || '').trim();
+      const avVal = String(row[2] || '').trim();
+      const awVal = String(row[3] || '').trim();
+      const axVal = String(row[4] || '').trim();
+      const ayVal = String(row[5] || '').trim();
+
+      if (atVal !== expectedAtToAv[0] || auVal !== expectedAtToAv[1] || avVal !== expectedAtToAv[2]) {
+        updatePromises.push(
+          sheetsUpdateValues(spreadsheetId, `${monthTitle}!AT1:AV1`, [expectedAtToAv], accessToken)
+        );
+      }
+
+      if (!awVal && !axVal && !ayVal) {
+        updatePromises.push(
+          sheetsUpdateValues(spreadsheetId, `${monthTitle}!AW1:AY1`, [expectedAwToAy], accessToken)
+        );
+      }
+    });
+
+    if (updatePromises.length > 0) {
+      await Promise.all(updatePromises);
+    }
+
+    syncedBillingHeadersSpreadsheets.add(spreadsheetId);
+  } catch (err) {
+    console.warn('ensureBillingContactHeadersAllMonths skipped:', err);
+  }
+};
+
 /**
  * Appends a new service job to the correct month's sheet.
  */
@@ -517,6 +589,7 @@ export const appendJobToSheet = async (
   job: ServiceJob,
   accessToken: string
 ): Promise<void> => {
+  await ensureBillingContactHeadersAllMonths(spreadsheetId, accessToken);
   const monthYear = getMonthYearFromDate(job.callDate);
   const rowValues = mapJobToRow(job);
 
@@ -543,6 +616,7 @@ export const updateJobInSheet = async (
   job: ServiceJob,
   accessToken: string
 ): Promise<void> => {
+  await ensureBillingContactHeadersAllMonths(spreadsheetId, accessToken);
   const currentMonthYear = getMonthYearFromDate(job.callDate);
 
   if (originalMonthYear !== currentMonthYear) {

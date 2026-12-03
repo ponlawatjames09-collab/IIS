@@ -56,7 +56,10 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
     sparePartDescription3: '',
     sparePartRemark3: '',
     billingStatus: '-- Select --',
-    invoiceNumber: ''
+    invoiceNumber: '',
+    contractNumber: '',
+    billingOfficerName: '',
+    billingOfficerPhone: ''
   });
 
   const [isGeneratingNum, setIsGeneratingNum] = useState(false);
@@ -146,7 +149,12 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
       spareParts: '',
       sparePartSerial: '',
       sparePartDescription: '',
-      sparePartRemark: '', billingStatus: '-- Select --', invoiceNumber: ''
+      sparePartRemark: '',
+      billingStatus: '-- Select --',
+      invoiceNumber: '',
+      contractNumber: '',
+      billingOfficerName: '',
+      billingOfficerPhone: ''
     });
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -217,6 +225,9 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
       const jobDataToSave: ServiceJob = {
         ...(formData as ServiceJob),
         invoiceNumber: isInvoiceEligible ? (formData.invoiceNumber || '').trim() : '',
+        contractNumber: isInvoiceEligible ? (formData.contractNumber || '').trim() : '',
+        billingOfficerName: isInvoiceEligible ? (formData.billingOfficerName || '').trim() : '',
+        billingOfficerPhone: isInvoiceEligible ? (formData.billingOfficerPhone || '').trim() : '',
         travelTimeStart: normalize24hTime(formData.travelTimeStart),
         travelTimeStop: normalize24hTime(formData.travelTimeStop),
         processTimeStart: normalize24hTime(formData.processTimeStart),
@@ -946,7 +957,7 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
               </select>
             </div>
 
-            {/* Billing Status & Invoice (PM + Contract and CM + Paid Repair) */}
+            {/* Billing Status, Invoice & Optional Contract/Billing Contact (PM + Contract and CM + Paid Repair) */}
             {((formData.jobType === 'PM' && formData.warrantyStatus === 'Contract') || (formData.jobType === 'CM' && formData.warrantyStatus === 'Paid Repair')) && (
               <>
                 <div>
@@ -968,6 +979,36 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
                     placeholder="กรอกเลขที่ Invoice (เช่น IV...)"
                     value={formData.invoiceNumber || ''}
                     onChange={(e) => handleInputChange('invoiceNumber', e.target.value)}
+                    className="w-full px-2.5 min-h-[44px] md:min-h-0 py-2 md:py-1.5 text-sm md:text-xs bg-white border border-slate-300 rounded text-slate-800 font-mono focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">เลขที่สัญญา</label>
+                  <input
+                    type="text"
+                    placeholder="กรอกเลขที่สัญญา (ไม่บังคับ)"
+                    value={formData.contractNumber || ''}
+                    onChange={(e) => handleInputChange('contractNumber', e.target.value)}
+                    className="w-full px-2.5 min-h-[44px] md:min-h-0 py-2 md:py-1.5 text-sm md:text-xs bg-white border border-slate-300 rounded text-slate-800 font-mono focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">ชื่อเจ้าหน้าที่วางบิล</label>
+                  <input
+                    type="text"
+                    placeholder="ชื่อเจ้าหน้าที่วางบิล (ไม่บังคับ)"
+                    value={formData.billingOfficerName || ''}
+                    onChange={(e) => handleInputChange('billingOfficerName', e.target.value)}
+                    className="w-full px-2.5 min-h-[44px] md:min-h-0 py-2 md:py-1.5 text-sm md:text-xs bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">เบอร์โทรเจ้าหน้าที่วางบิล</label>
+                  <input
+                    type="text"
+                    placeholder="เบอร์โทรติดต่อ (ไม่บังคับ)"
+                    value={formData.billingOfficerPhone || ''}
+                    onChange={(e) => handleInputChange('billingOfficerPhone', e.target.value)}
                     className="w-full px-2.5 min-h-[44px] md:min-h-0 py-2 md:py-1.5 text-sm md:text-xs bg-white border border-slate-300 rounded text-slate-800 font-mono focus:outline-none focus:ring-1 focus:ring-blue-500"
                   />
                 </div>
