@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User } from 'firebase/auth';
-import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle, PackageCheck, Download } from 'lucide-react';
+import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle, PackageCheck, Download, Mail, ExternalLink } from 'lucide-react';
 import { initAuth, googleSignIn, handleSignOut, getAccessToken } from './firebase';
 import { ServiceJob, SystemSettings, CMStatusRecord } from './types';
 import { fetchMonthlyJobs, fetchYearlyJobs, appendJobToSheet, updateJobInSheet, generateNextJobNumber, ensureBillingContactHeadersAllMonths, MONTHS } from './sheetsService';
@@ -159,14 +159,17 @@ export default function App() {
     'settings': 'System Connections',
   };
 
+  const SIGN_EMAIL_EXPORT_URL = 'https://script.google.com/macros/s/AKfycbydBCgcrEePNYNgMc_OKVxb8vG6Mc1EJdaQCf-NtUWDWFQncDzzhB-tNBRkABDlTggHag/exec';
+
   const MOBILE_MENU_GROUPS: Array<{
     title: string;
     items: Array<{
-      id: AppTab;
+      id: AppTab | 'sign-email-export';
       label: string;
       icon: React.ReactNode;
       accentClass: string;
       clearPrefill?: boolean;
+      href?: string;
     }>;
   }> = [
     {
@@ -176,6 +179,7 @@ export default function App() {
         { id: 'service-report', label: 'สรุปงานช่าง (Report)', icon: <FileSpreadsheet className="w-5 h-5" />, accentClass: 'text-emerald-600 bg-emerald-50' },
         { id: 'today-operations', label: 'งานวันนี้ (Today)', icon: <Users className="w-5 h-5" />, accentClass: 'text-sky-600 bg-sky-50' },
         { id: 'engineer-availability', label: 'สถานะช่าง (Duty)', icon: <UserCheck className="w-5 h-5" />, accentClass: 'text-teal-600 bg-teal-50' },
+        { id: 'sign-email-export', label: 'Sign Email Export', icon: <Mail className="w-5 h-5" />, accentClass: 'text-sky-600 bg-sky-50', href: SIGN_EMAIL_EXPORT_URL },
       ],
     },
     {
@@ -830,6 +834,19 @@ export default function App() {
               <span>Active Job Tracker</span>
             </button>
 
+            <a
+              href={SIGN_EMAIL_EXPORT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded text-xs font-semibold transition-all cursor-pointer text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Mail className="w-4 h-4 shrink-0 text-sky-400" />
+                <span className="truncate">Sign Email Export</span>
+              </span>
+              <ExternalLink className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+            </a>
+
             <div className="px-3 pb-2 pt-4 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Service</div>
             
             <button
@@ -1477,12 +1494,32 @@ export default function App() {
                   <h3 className="text-xs font-bold text-slate-500 mb-2.5 px-0.5">{group.title}</h3>
                   <div className="grid grid-cols-2 gap-2.5">
                     {group.items.map((item) => {
+                      if (item.href) {
+                        return (
+                          <a
+                            key={item.id}
+                            href={item.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setIsMobileMenuOpen(false)}
+                            className="min-h-[54px] px-3 py-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all active:scale-[0.98] cursor-pointer bg-white border-slate-200 text-slate-800 hover:bg-slate-50"
+                          >
+                            <span className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${item.accentClass}`}>
+                              {item.icon}
+                            </span>
+                            <span className="text-xs font-semibold leading-snug line-clamp-2 min-w-0 flex-1">
+                              {item.label}
+                            </span>
+                            <ExternalLink className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                          </a>
+                        );
+                      }
                       const isActive = activeTab === item.id;
                       return (
                         <button
                           key={item.id}
                           type="button"
-                          onClick={() => navigateToTab(item.id, { clearPrefill: item.clearPrefill })}
+                          onClick={() => navigateToTab(item.id as AppTab, { clearPrefill: item.clearPrefill })}
                           className={`min-h-[54px] px-3 py-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all active:scale-[0.98] cursor-pointer ${
                             isActive
                               ? 'bg-slate-900 border-slate-900 text-white shadow-sm'
