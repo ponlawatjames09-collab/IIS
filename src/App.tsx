@@ -1216,7 +1216,6 @@ export default function App() {
                 accessToken={effectiveToken}
                 onEditJob={startEditJob}
                 onUpdateStatus={handleQuickUpdateStatus}
-                onTriggerPDF={(job) => setPdfJob(job)}
                 isUpdatingStatus={isFetchingJobs}
               />
             )}

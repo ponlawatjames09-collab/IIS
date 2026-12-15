@@ -106,6 +106,9 @@ function doPost(e) {
       case "uploadFile":
         return handleUploadFile_(payload);
 
+      case "listDriveFiles":
+        return handleListDriveFiles_(payload);
+
       default:
         return jsonOut_({ ok: false, status: 400, error: "Unknown action: " + action });
     }
@@ -434,6 +437,50 @@ function handleUploadFile_(payload) {
       id: file.getId(),
       name: file.getName(),
       webViewLink: file.getUrl()
+    }
+  });
+}
+
+function handleListDriveFiles_(payload) {
+  var folderId = payload && payload.folderId ? String(payload.folderId).trim() : "";
+  if (!folderId) {
+    return jsonOut_({ ok: false, status: 400, error: "folderId is required" });
+  }
+  var rootFolder = DriveApp.getFolderById(folderId);
+  var collected = [];
+
+  var collectPdfsInFolder_ = function (folder) {
+    var files = folder.getFiles();
+    while (files.hasNext()) {
+      var f = files.next();
+      var name = f.getName();
+      var mime = f.getMimeType();
+      if (mime === "application/pdf" || /\\.pdf$/i.test(name)) {
+        collected.push({
+          id: f.getId(),
+          name: name,
+          mimeType: mime,
+          webViewLink: f.getUrl(),
+          modifiedTime: f.getLastUpdated() ? f.getLastUpdated().toISOString() : ""
+        });
+      }
+    }
+  };
+
+  collectPdfsInFolder_(rootFolder);
+  var subFolders = rootFolder.getFolders();
+  var subCount = 0;
+  while (subFolders.hasNext() && subCount < 24) {
+    collectPdfsInFolder_(subFolders.next());
+    subCount++;
+  }
+
+  return jsonOut_({
+    ok: true,
+    data: {
+      folderId: rootFolder.getId(),
+      folderName: rootFolder.getName(),
+      files: collected
     }
   });
 }

@@ -1,15 +1,20 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import * as XLSX from 'xlsx';
-import { Search, Eye, Filter, Edit, FileText, CheckCircle2, AlertCircle, RefreshCw, Smartphone, Send, Clock, Download } from 'lucide-react';
+import { Search, Filter, Edit, FileText, CheckCircle2, AlertCircle, RefreshCw, Clock, Download, ExternalLink } from 'lucide-react';
 import { ServiceJob, SystemSettings, PMScheduleItem } from '../types';
 import { fetchPMScheduleRecords } from '../sheetsService';
+import {
+  DrivePdfFile,
+  JOB_SHEET_CALLCENTER_FOLDER_ID,
+  findMatchingJobSheetPdf,
+  listDriveFolderPdfs
+} from '../driveService';
 
 interface JobTrackerProps {
   jobs: ServiceJob[];
   settings: SystemSettings;
   onEditJob: (job: ServiceJob, index: number) => void;
   onUpdateStatus: (index: number, newStatus: ServiceJob['jobStatus']) => Promise<void>;
-  onTriggerPDF: (job: ServiceJob) => void;
   isUpdatingStatus: boolean;
   accessToken?: string | null;
 }
@@ -19,7 +24,6 @@ export default function JobTracker({
   settings,
   onEditJob,
   onUpdateStatus,
-  onTriggerPDF,
   isUpdatingStatus,
   accessToken,
 }: JobTrackerProps) {
@@ -39,6 +43,9 @@ export default function JobTracker({
 
   const [pmRecords, setPmRecords] = useState<PMScheduleItem[]>([]);
   const [isFetchingPM, setIsFetchingPM] = useState(false);
+  const [drivePdfFiles, setDrivePdfFiles] = useState<DrivePdfFile[]>([]);
+  const [isFetchingPdfs, setIsFetchingPdfs] = useState(false);
+  const [pdfFetchError, setPdfFetchError] = useState<string | null>(null);
 
   useEffect(() => {
     async function loadPM() {
@@ -55,6 +62,44 @@ export default function JobTracker({
     }
     loadPM();
   }, [accessToken, settings.pmSpreadsheetId]);
+
+  const loadDrivePdfs = useCallback(async () => {
+    if (!accessToken) {
+      setDrivePdfFiles([]);
+      return;
+    }
+    setIsFetchingPdfs(true);
+    setPdfFetchError(null);
+    try {
+      const res = await listDriveFolderPdfs(accessToken, JOB_SHEET_CALLCENTER_FOLDER_ID);
+      setDrivePdfFiles(res.files || []);
+    } catch (err: any) {
+      console.error('Error fetching JobSheet Callcenter PDFs:', err);
+      setDrivePdfFiles([]);
+      setPdfFetchError(err?.message || 'ไม่สามารถดึงรายการไฟล์ PDF จากโฟลเดอร์ JobSheet Callcenter ได้');
+    } finally {
+      setIsFetchingPdfs(false);
+    }
+  }, [accessToken]);
+
+  useEffect(() => {
+    loadDrivePdfs();
+  }, [loadDrivePdfs]);
+
+  const matchedPdfByJobKey = useMemo(() => {
+    const map = new Map<string, DrivePdfFile>();
+    if (drivePdfFiles.length === 0) return map;
+    for (const job of jobs) {
+      const key = `${job.jobNumber}__${job.jobType}__${job.hospitalName}`;
+      if (!map.has(key)) {
+        const matched = findMatchingJobSheetPdf(job, drivePdfFiles);
+        if (matched) {
+          map.set(key, matched);
+        }
+      }
+    }
+    return map;
+  }, [jobs, drivePdfFiles]);
 
 
   // Filter jobs locally based on selection
@@ -270,13 +315,43 @@ export default function JobTracker({
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between border-b border-slate-200 pb-2.5 gap-2 select-none">
         <div>
           <h1 className="text-base font-bold text-slate-800 tracking-tight">Real-Time Tracker</h1>
-          <p className="text-slate-500 text-xs mt-0.5">Search, update, and manage job statuses directly. Output verified PDF documents with digital signature pads.</p>
+          <p className="text-slate-500 text-xs mt-0.5">Search, update, and manage job statuses directly. Open matched PDF job sheets directly from Google Drive (JobSheet Callcenter).</p>
         </div>
-        <div className="flex items-center gap-1.5 bg-blue-50 border border-blue-100 text-blue-800 px-2.5 py-1 rounded text-[10px] font-mono font-bold">
-          <Clock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-          <span>Tracking: {jobs.length} Active Records</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={loadDrivePdfs}
+            disabled={isFetchingPdfs}
+            className="flex items-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 border border-indigo-200 text-indigo-800 px-2.5 py-1 rounded text-[10px] font-mono font-bold cursor-pointer transition-colors"
+            title="ซิงค์รายการไฟล์ PDF จากโฟลเดอร์ JobSheet Callcenter"
+          >
+            <RefreshCw className={`w-3 h-3 text-indigo-600 shrink-0 ${isFetchingPdfs ? 'animate-spin' : ''}`} />
+            <span>{isFetchingPdfs ? 'Syncing Drive PDF...' : `Drive PDF: ${drivePdfFiles.length} Files`}</span>
+          </button>
+          <div className="flex items-center gap-1.5 bg-blue-50 border border-blue-100 text-blue-800 px-2.5 py-1 rounded text-[10px] font-mono font-bold">
+            <Clock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            <span>Tracking: {jobs.length} Active Records</span>
+          </div>
         </div>
-      </div>     {/* Summary Card */}
+      </div>
+
+      {pdfFetchError && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-800 px-3 py-2 rounded text-xs flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>{pdfFetchError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadDrivePdfs}
+            className="text-[11px] font-bold text-amber-900 underline shrink-0 cursor-pointer"
+          >
+            ลองใหม่
+          </button>
+        </div>
+      )}
+
+      {/* Summary Card */}
       <div className="bg-white rounded border border-slate-200 shadow-sm p-4 flex gap-6">
         <div className="flex-1 flex flex-col justify-center">
           <p className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Total Selection</p>
@@ -677,16 +752,28 @@ export default function JobTracker({
                                 <Edit className="w-3.5 h-3.5" />
                               </button>
 
-                              {/* Sign & Save PDF */}
-                              <button
-                                onClick={() => onTriggerPDF(job)}
-                                className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
-                                title="Sign & Export Job Card"
-                              >
-                                <FileText className="w-3.5 h-3.5" />
-                              </button>
-
-                              
+                              {/* Google Drive PDF JobSheet Link (Only shown if matching PDF exists in Drive folder) */}
+                              {(() => {
+                                const matchKey = `${job.jobNumber}__${job.jobType}__${job.hospitalName}`;
+                                const matchedPdf = matchedPdfByJobKey.get(matchKey);
+                                if (!matchedPdf) return null;
+                                const pdfUrl =
+                                  matchedPdf.webViewLink ||
+                                  `https://drive.google.com/file/d/${matchedPdf.id}/view`;
+                                return (
+                                  <a
+                                    href={pdfUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded transition-colors"
+                                    title={`เปิดเอกสารใบงาน PDF: ${matchedPdf.name}`}
+                                  >
+                                    <FileText className="w-3 h-3 shrink-0" />
+                                    <span>PDF</span>
+                                    <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                  </a>
+                                );
+                              })()}
                             </div>
                           </td>
                         </tr>

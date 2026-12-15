@@ -1851,6 +1851,77 @@ Content-Type: ${metadata.mimeType}\r
       }
       return { status: 200, body: { ok: true, data } };
     }
+    case "listDriveFiles": {
+      const folderId = String(payload.folderId || "").trim();
+      if (!folderId) {
+        return { status: 400, body: { ok: false, status: 400, error: "folderId is required" } };
+      }
+      const folderMetaRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?fields=id,name,mimeType&supportsAllDrives=true`,
+        { headers: authHeaders }
+      );
+      const folderMeta = await folderMetaRes.json();
+      if (!folderMetaRes.ok) {
+        const rawErr = folderMeta?.error?.message || `HTTP ${folderMetaRes.status}`;
+        return {
+          status: folderMetaRes.status,
+          body: {
+            ok: false,
+            status: folderMetaRes.status,
+            error: `\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E40\u0E02\u0E49\u0E32\u0E16\u0E36\u0E07\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C Google Drive (${folderId}) \u2014 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E41\u0E0A\u0E23\u0E4C\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E41\u0E1A\u0E1A Anyone with the link (Viewer) \u0E2B\u0E23\u0E37\u0E2D\u0E41\u0E0A\u0E23\u0E4C\u0E43\u0E2B\u0E49 ${sa.client_email} (${rawErr})`
+          }
+        };
+      }
+      const listChildren = async (parentId) => {
+        const collected = [];
+        let pageToken = void 0;
+        do {
+          const q = encodeURIComponent(`'${parentId}' in parents and trashed = false`);
+          const fields = encodeURIComponent("nextPageToken,files(id,name,mimeType,webViewLink,modifiedTime)");
+          const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+          const url = `https://www.googleapis.com/drive/v3/files?q=${q}&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=1000&fields=${fields}${tokenParam}`;
+          const listRes = await fetch(url, { headers: authHeaders });
+          const listData = await listRes.json();
+          if (!listRes.ok) {
+            throw new Error(listData?.error?.message || `Drive list failed (HTTP ${listRes.status})`);
+          }
+          if (Array.isArray(listData.files)) {
+            collected.push(...listData.files);
+          }
+          pageToken = listData.nextPageToken;
+        } while (pageToken);
+        return collected;
+      };
+      const topEntries = await listChildren(folderId);
+      const isPdfEntry = (f) => f?.mimeType === "application/pdf" || /\.pdf$/i.test(String(f?.name || ""));
+      const isFolderEntry = (f) => f?.mimeType === "application/vnd.google-apps.folder";
+      const pdfFiles = topEntries.filter(isPdfEntry);
+      const subFolders = topEntries.filter(isFolderEntry).slice(0, 24);
+      if (subFolders.length > 0) {
+        const subResults = await Promise.all(
+          subFolders.map(async (sf) => {
+            try {
+              const items = await listChildren(sf.id);
+              return items.filter(isPdfEntry);
+            } catch {
+              return [];
+            }
+          })
+        );
+        subResults.forEach((arr) => pdfFiles.push(...arr));
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          data: {
+            folderId,
+            folderName: folderMeta.name || "",
+            files: pdfFiles
+          }
+        }
+      };
+    }
     default:
       return { status: 400, body: { ok: false, status: 400, error: `Unknown action: ${action}` } };
   }
@@ -2043,7 +2114,27 @@ function createExpressApp() {
       const targetGasUrl = typeof gasWebAppUrl === "string" && gasWebAppUrl.trim() || cfg.gasWebAppUrl;
       const isDriveAction = action === "uploadFile" || action === "createDriveFolder";
       const isExplicitGasUrl = typeof gasWebAppUrl === "string" && gasWebAppUrl.trim().length > 0;
-      const shouldUseGas = Boolean(targetGasUrl) && (isDriveAction || action === "ping" && (isExplicitGasUrl || Boolean(cfg.gasWebAppUrl)) || !cfg.serviceAccount);
+      if (action === "listDriveFiles" && cfg.serviceAccount) {
+        const saResult = await executeViaServiceAccount(cfg.serviceAccount, action, payload || {});
+        if (saResult.body?.ok) {
+          return res.status(200).json(saResult.body);
+        }
+        if (!targetGasUrl) {
+          return res.status(200).json(saResult.body);
+        }
+        if (!targetGasUrl.endsWith("/dev")) {
+          try {
+            const gasResult = await postToAppsScript(targetGasUrl, { action, payload: payload || {} });
+            const parsed = JSON.parse(gasResult.body || "{}");
+            if (parsed?.ok) {
+              return res.json(parsed);
+            }
+          } catch {
+          }
+        }
+        return res.status(200).json(saResult.body);
+      }
+      const shouldUseGas = Boolean(targetGasUrl) && (isDriveAction || action === "listDriveFiles" || action === "ping" && (isExplicitGasUrl || Boolean(cfg.gasWebAppUrl)) || !cfg.serviceAccount);
       if (shouldUseGas && targetGasUrl) {
         if (targetGasUrl.endsWith("/dev")) {
           return res.status(200).json({
