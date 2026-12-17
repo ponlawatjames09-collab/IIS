@@ -159,7 +159,7 @@ export default function App() {
     'settings': 'System Connections',
   };
 
-  const SIGN_EMAIL_EXPORT_URL = 'https://script.google.com/macros/s/AKfycbysa2juS5f-PkWcJPWCtEsibCPxOC0NrpJqRiClZxZmmkRfUD0KHnPdvKGGcRyq-Q5cdQ/exec';
+  const SIGN_EMAIL_EXPORT_URL = 'https://script.google.com/macros/s/AKfycbzCX1lvqnajfGvxbdrCrGdL8yVyugXFe4P0FHw2T8tKjsS7siTzEZydK4soh3fFweX86w/exec';
 
   const MOBILE_MENU_GROUPS: Array<{
     title: string;
