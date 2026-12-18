@@ -101,13 +101,25 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
   };
 
   const baseFilteredRecords = useMemo(() => {
-    return records.filter(r => {
-      const isYearMatch = r.year.includes(filterYear);
-      const isMonthMatch = r.month === filterMonth;
-      const isRegionMatch = filterRegion === 'All' || (r.region && r.region.toLowerCase() === filterRegion.toLowerCase());
-      const isHospitalMatch = r.hospitalName.toLowerCase().includes(searchHospital.toLowerCase());
-      return isYearMatch && isMonthMatch && isRegionMatch && isHospitalMatch;
-    });
+    const monthIdxMap = new Map<string, number>(
+      ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].map((m, i) => [m, i])
+    );
+    return records
+      .filter(r => {
+        const isYearMatch = filterYear === 'All' || r.year.includes(filterYear);
+        const isMonthMatch = filterMonth === 'All' || r.month === filterMonth;
+        const isRegionMatch = filterRegion === 'All' || (r.region && r.region.toLowerCase() === filterRegion.toLowerCase());
+        const isHospitalMatch = r.hospitalName.toLowerCase().includes(searchHospital.toLowerCase());
+        return isYearMatch && isMonthMatch && isRegionMatch && isHospitalMatch;
+      })
+      .sort((a, b) => {
+        const yCmp = (a.year || '').localeCompare(b.year || '');
+        if (yCmp !== 0) return yCmp;
+        const mA = monthIdxMap.get((a.month || '').slice(0, 3).toLowerCase()) ?? 99;
+        const mB = monthIdxMap.get((b.month || '').slice(0, 3).toLowerCase()) ?? 99;
+        if (mA !== mB) return mA - mB;
+        return (a.hospitalName || '').localeCompare(b.hospitalName || '');
+      });
   }, [records, filterYear, filterMonth, filterRegion, searchHospital]);
 
   const filteredRecords = useMemo(() => {
@@ -213,6 +225,7 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
         }
       });
 
+      const summaryPeriodLabel = `${filterMonth === 'All' ? 'All Months' : filterMonth} ${filterYear === 'All' ? 'All Years' : filterYear}`;
       const summaryRows = summaryEngineerList.map((engName, idx) => {
         const items = grouped.get(engName) || [];
         const cArmCount = items.filter(r => r.equipmentCategory === 'C-Arm').length;
@@ -229,7 +242,7 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
           'Other': otherCount,
           'Hospitals': uniqueHospitals,
           'Regions': uniqueRegions || '-',
-          'Month / Year': `${filterMonth} ${filterYear}`,
+          'Month / Year': summaryPeriodLabel,
         };
       });
 
@@ -248,7 +261,7 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
         'Other': totalOtherAll,
         'Hospitals': totalHospitalsAll,
         'Regions': totalRegionsAll || '-',
-        'Month / Year': `${filterMonth} ${filterYear}`,
+        'Month / Year': summaryPeriodLabel,
       });
 
       const summaryWs = XLSX.utils.json_to_sheet(summaryRows);
@@ -294,24 +307,27 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
         return (a.model || '').localeCompare(b.model || '');
       });
 
-      const rows = items.map((record, idx) => ({
-        'No.': idx + 1,
-        'Month / Year': `${record.month} ${filterYear}`,
-        'PM Cycle': `${record.month}/${filterYear}`,
-        'Region': record.region || '-',
-        'Hospital Name': record.hospitalName || '-',
-        'Equipment Type': record.equipmentCategory || '-',
-        'Model': record.model || 'N/A',
-        'S/N': record.sn || 'N/A',
-        'Iteration': record.iteration || 'N/A',
-        'Times/Total': record.pmTimesTotal || 'N/A',
-        'Assigned To': engName,
-        'Warranty / Contract': record.warrantyType || '-',
-        'Warranty Period': record.warrantyPeriod || '-',
-        'Warranty Expiry': record.warrantyExpiry || '-',
-        'Payment / Remark': record.paymentCondition || '-',
-        'Sheet Source': record.sheetName || '-',
-      }));
+      const rows = items.map((record, idx) => {
+        const rowYear = record.year || (filterYear !== 'All' ? filterYear : currentYear);
+        return {
+          'No.': idx + 1,
+          'Month / Year': `${record.month} ${rowYear}`,
+          'PM Cycle': `${record.month}/${rowYear}`,
+          'Region': record.region || '-',
+          'Hospital Name': record.hospitalName || '-',
+          'Equipment Type': record.equipmentCategory || '-',
+          'Model': record.model || 'N/A',
+          'S/N': record.sn || 'N/A',
+          'Iteration': record.iteration || 'N/A',
+          'Times/Total': record.pmTimesTotal || 'N/A',
+          'Assigned To': engName,
+          'Warranty / Contract': record.warrantyType || '-',
+          'Warranty Period': record.warrantyPeriod || '-',
+          'Warranty Expiry': record.warrantyExpiry || '-',
+          'Payment / Remark': record.paymentCondition || '-',
+          'Sheet Source': record.sheetName || '-',
+        };
+      });
 
       const ws = XLSX.utils.json_to_sheet(rows);
       ws['!cols'] = detailCols;
@@ -326,7 +342,9 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
           : 'By_Engineer';
     const safeScope = scopeLabel.replace(/[^a-zA-Z0-9ก-๙_-]+/g, '_');
     const dateStamp = new Date().toISOString().slice(0, 10);
-    XLSX.writeFile(wb, `PM_Service_Dispatch_${filterMonth}_${filterYear}_${safeScope}_${dateStamp}.xlsx`);
+    const monthFilePart = filterMonth === 'All' ? 'AllMonths' : filterMonth;
+    const yearFilePart = filterYear === 'All' ? 'AllYears' : filterYear;
+    XLSX.writeFile(wb, `PM_Service_Dispatch_${monthFilePart}_${yearFilePart}_${safeScope}_${dateStamp}.xlsx`);
   };
 
   const uniqueRegions = useMemo(() => {
@@ -337,7 +355,13 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
     return Array.from(regions).sort();
   }, [records]);
 
-  const years = ['2023', '2024', '2025', '2026', '2027'];
+  const years = useMemo(() => {
+    const set = new Set<string>(['2023', '2024', '2025', '2026', '2027']);
+    records.forEach(r => {
+      if (r.year) set.add(r.year);
+    });
+    return Array.from(set).sort();
+  }, [records]);
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   return (
@@ -421,6 +445,7 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
                 onChange={(e) => setFilterYear(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-indigo-500"
               >
+                <option value="All">All Years (รวมทุกปี)</option>
                 {years.map(y => <option key={y} value={y}>{y}</option>)}
               </select>
             </div>
@@ -431,6 +456,7 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
                 onChange={(e) => setFilterMonth(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-md text-sm focus:ring-2 focus:ring-indigo-500"
               >
+                <option value="All">All Months (รวมทุกเดือน)</option>
                 {months.map(m => <option key={m} value={m}>{m}</option>)}
               </select>
             </div>
@@ -518,7 +544,7 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
                         <div>
                           <div className="flex items-center gap-2 mb-1">
                             <span className="bg-blue-100 text-blue-800 text-[10px] font-bold px-2 py-0.5 rounded-full">
-                              {record.month} {filterYear}
+                              {record.month} {record.year || (filterYear !== 'All' ? filterYear : '')}
                             </span>
                             {record.region && (
                               <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
@@ -570,11 +596,12 @@ export default function PMServiceTab({ settings, accessToken, onUpdateSettings, 
                         <div className="flex justify-end">
                           <button
                             onClick={() => {
+                              const targetCycleYear = record.year || (filterYear !== 'All' ? filterYear : currentYear);
                               onOpenPMJob(
                                 record.hospitalName,
                                 record.model,
                                 record.sn,
-                                `${record.month}/${filterYear}`,
+                                `${record.month}/${targetCycleYear}`,
                                 record.iteration,
                                 record.pmTimesTotal,
                                 record.equipmentCategory
