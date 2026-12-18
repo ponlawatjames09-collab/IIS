@@ -750,12 +750,16 @@ export default function App() {
       {/* DESKTOP SIDEBAR */}
       <aside className="hidden md:flex w-64 bg-slate-900 border-r border-slate-800 flex-col shrink-0">
         <div className="p-4 border-b border-slate-800 flex items-center gap-3">
-          <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center shadow-lg shadow-blue-500/20 shrink-0">
-            <Database className="w-5 h-5 text-white" />
+          <div className="w-9 h-9 bg-white rounded-full flex items-center justify-center shadow-lg shadow-amber-500/15 overflow-hidden shrink-0 p-0.5">
+            <img
+              src="/assets/aistudio/Image_1_2314e76e"
+              alt="IIS Logo"
+              className="w-full h-full object-contain rounded-full"
+            />
           </div>
           <div>
             <h1 className="font-bold text-slate-100 leading-tight">IIS Service</h1>
-            <p className="text-[10px] text-slate-400 font-mono">Operations Portal</p>
+            <p className="text-[10px] text-slate-400 font-mono">Innovative Imaging Systems</p>
           </div>
         </div>
 
