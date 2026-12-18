@@ -15,7 +15,7 @@ export const MONTHS = [
 ];
 
 // ==========================================================
-// Dual-Mode Google Sheets Transport (No-Login Bridge / OAuth)
+// Dual-Mode Google Sheets Transport + Cache + Quota Retry
 // ==========================================================
 
 interface ValuesResponse {
@@ -30,6 +30,106 @@ interface MutationResponse {
   status: number;
   error?: string;
 }
+
+const META_CACHE_TTL_MS = 120_000;
+const VALUES_CACHE_TTL_MS = 45_000;
+const STALE_FALLBACK_MAX_MS = 10 * 60_000;
+
+interface CacheEntry<T> {
+  timestamp: number;
+  data: T;
+}
+
+const readCache = new Map<string, CacheEntry<any>>();
+const inFlightReads = new Map<string, Promise<any>>();
+
+export const invalidateSpreadsheetCache = (spreadsheetId?: string): void => {
+  if (!spreadsheetId) {
+    readCache.clear();
+    return;
+  }
+  const prefix = `|${spreadsheetId}|`;
+  for (const key of Array.from(readCache.keys())) {
+    if (key.includes(prefix)) {
+      readCache.delete(key);
+    }
+  }
+};
+
+const isQuotaError = (status: number, message?: string): boolean => {
+  if (status === 429) return true;
+  const m = String(message || '').toLowerCase();
+  return m.includes('quota exceeded') || m.includes('rate limit') || m.includes('too many requests');
+};
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+const runWithDedupeAndRetry = async <T>(
+  cacheKey: string,
+  ttlMs: number,
+  executor: () => Promise<T>,
+  shouldCacheResult: (val: T) => boolean = () => true,
+  isQuotaFailureResult?: (val: T) => boolean
+): Promise<T> => {
+  const now = Date.now();
+  const cached = readCache.get(cacheKey);
+  if (cached && now - cached.timestamp < ttlMs) {
+    return cached.data as T;
+  }
+
+  const existingInFlight = inFlightReads.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight as Promise<T>;
+  }
+
+  const task = (async () => {
+    const delays = [1400, 3000, 5500];
+    let lastError: any = null;
+    let lastResult: T | undefined;
+
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        const result = await executor();
+        if (isQuotaFailureResult && isQuotaFailureResult(result)) {
+          lastResult = result;
+          if (attempt < delays.length) {
+            await sleep(delays[attempt] + Math.floor(Math.random() * 400));
+            continue;
+          }
+          if (cached && Date.now() - cached.timestamp < STALE_FALLBACK_MAX_MS) {
+            return cached.data as T;
+          }
+          return result;
+        }
+        if (shouldCacheResult(result)) {
+          readCache.set(cacheKey, { timestamp: Date.now(), data: result });
+        }
+        return result;
+      } catch (err: any) {
+        lastError = err;
+        const status = err?.status || (String(err?.message || '').includes('429') ? 429 : 0);
+        if (isQuotaError(status, err?.message) && attempt < delays.length) {
+          await sleep(delays[attempt] + Math.floor(Math.random() * 400));
+          continue;
+        }
+        if (isQuotaError(status, err?.message) && cached && Date.now() - cached.timestamp < STALE_FALLBACK_MAX_MS) {
+          return cached.data as T;
+        }
+        throw err;
+      }
+    }
+
+    if (lastResult !== undefined) return lastResult;
+    throw lastError;
+  })();
+
+  inFlightReads.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightReads.delete(cacheKey);
+  }
+};
 
 const sheetsCreateSpreadsheet = async (
   title: string,
@@ -93,59 +193,83 @@ const sheetsCreateSpreadsheet = async (
 };
 
 const sheetsGetMeta = async (spreadsheetId: string, accessToken: string): Promise<{ sheets: Array<{ properties: { title: string } }> }> => {
-  if (shouldUseBridge(accessToken)) {
-    const res = await callGoogleBridge<{ sheets: Array<{ properties: { title: string } }> }>('getMetadata', { spreadsheetId });
-    if (!res.ok || !res.data) {
-      throw new Error(
-        res.error
-          ? `Google Sheets Bridge (${res.status}): ${res.error}`
-          : `Failed to fetch spreadsheet metadata. Code: ${res.status}`
-      );
-    }
-    return res.data;
-  }
+  const modeKey = shouldUseBridge(accessToken) ? 'bridge' : 'oauth';
+  const cacheKey = `meta|${spreadsheetId}|${modeKey}`;
 
-  const metaRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`, {
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${accessToken}` }
-  });
-  if (!metaRes.ok) {
-    let errMsg = `Code: ${metaRes.status}`;
-    try {
-      const errJson = await metaRes.json();
-      if (errJson.error && errJson.error.message) errMsg += ` - ${errJson.error.message}`;
-    } catch {}
-    throw new Error(`Failed to fetch spreadsheet metadata. ${errMsg}. If you get 403, please make sure the Google Sheets API is enabled for this project and you have access to the sheet.`);
-  }
-  return await metaRes.json();
+  return runWithDedupeAndRetry(
+    cacheKey,
+    META_CACHE_TTL_MS,
+    async () => {
+      if (shouldUseBridge(accessToken)) {
+        const res = await callGoogleBridge<{ sheets: Array<{ properties: { title: string } }> }>('getMetadata', { spreadsheetId });
+        if (!res.ok || !res.data) {
+          const err: any = new Error(
+            res.error
+              ? `Google Sheets Bridge (${res.status}): ${res.error}`
+              : `Failed to fetch spreadsheet metadata. Code: ${res.status}`
+          );
+          err.status = res.status;
+          throw err;
+        }
+        return res.data;
+      }
+
+      const metaRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`, {
+        method: 'GET',
+        headers: { 'Authorization': `Bearer ${accessToken}` }
+      });
+      if (!metaRes.ok) {
+        let errMsg = `Code: ${metaRes.status}`;
+        try {
+          const errJson = await metaRes.json();
+          if (errJson.error && errJson.error.message) errMsg += ` - ${errJson.error.message}`;
+        } catch {}
+        const err: any = new Error(`Failed to fetch spreadsheet metadata. ${errMsg}. If you get 403, please make sure the Google Sheets API is enabled for this project and you have access to the sheet.`);
+        err.status = metaRes.status;
+        throw err;
+      }
+      return await metaRes.json();
+    }
+  );
 };
 
 const sheetsGetValues = async (spreadsheetId: string, rawRange: string, accessToken: string): Promise<ValuesResponse> => {
-  if (shouldUseBridge(accessToken)) {
-    const res = await callGoogleBridge<{ values?: any[][] }>('getValues', { spreadsheetId, range: rawRange });
-    return {
-      ok: res.ok,
-      status: res.status,
-      values: res.data?.values || [],
-      error: res.error
-    };
-  }
+  const modeKey = shouldUseBridge(accessToken) ? 'bridge' : 'oauth';
+  const cacheKey = `values|${spreadsheetId}|${modeKey}|${rawRange}`;
 
-  const encoded = encodeURIComponent(rawRange);
-  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encoded}`, {
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${accessToken}` }
-  });
-  if (!res.ok) {
-    let errText = `Code: ${res.status}`;
-    try {
-      const errJson = await res.json();
-      if (errJson.error?.message) errText += ` - ${errJson.error.message}`;
-    } catch {}
-    return { ok: false, status: res.status, values: [], error: errText };
-  }
-  const data = await res.json();
-  return { ok: true, status: 200, values: data.values || [] };
+  return runWithDedupeAndRetry<ValuesResponse>(
+    cacheKey,
+    VALUES_CACHE_TTL_MS,
+    async () => {
+      if (shouldUseBridge(accessToken)) {
+        const res = await callGoogleBridge<{ values?: any[][] }>('getValues', { spreadsheetId, range: rawRange });
+        return {
+          ok: res.ok,
+          status: res.status,
+          values: res.data?.values || [],
+          error: res.error
+        };
+      }
+
+      const encoded = encodeURIComponent(rawRange);
+      const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encoded}`, {
+        method: 'GET',
+        headers: { 'Authorization': `Bearer ${accessToken}` }
+      });
+      if (!res.ok) {
+        let errText = `Code: ${res.status}`;
+        try {
+          const errJson = await res.json();
+          if (errJson.error?.message) errText += ` - ${errJson.error.message}`;
+        } catch {}
+        return { ok: false, status: res.status, values: [], error: errText };
+      }
+      const data = await res.json();
+      return { ok: true, status: 200, values: data.values || [] };
+    },
+    (val) => val.ok,
+    (val) => !val.ok && isQuotaError(val.status, val.error)
+  );
 };
 
 const sheetsBatchGetValues = async (
@@ -155,27 +279,45 @@ const sheetsBatchGetValues = async (
 ): Promise<{ valueRanges: Array<{ range?: string; values?: any[][] }> }> => {
   if (rawRanges.length === 0) return { valueRanges: [] };
 
-  if (shouldUseBridge(accessToken)) {
-    const res = await callGoogleBridge<{ valueRanges?: Array<{ range?: string; values?: any[][] }> }>('batchGetValues', {
-      spreadsheetId,
-      ranges: rawRanges
-    });
-    if (!res.ok || !res.data) {
-      throw new Error(`Failed to fetch values from Google Sheet ranges. Code: ${res.status}${res.error ? ` - ${res.error}` : ''}`);
-    }
-    return { valueRanges: res.data.valueRanges || [] };
-  }
+  const modeKey = shouldUseBridge(accessToken) ? 'bridge' : 'oauth';
+  const cacheKey = `batch|${spreadsheetId}|${modeKey}|${rawRanges.join(',')}`;
 
-  const rangesQuery = rawRanges.map(r => encodeURIComponent(r)).join('&ranges=');
-  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?ranges=${rangesQuery}`, {
-    method: 'GET',
-    headers: { 'Authorization': `Bearer ${accessToken}` }
-  });
-  if (!res.ok) {
-    throw new Error(`Failed to fetch values from Google Sheet ranges. Code: ${res.status}`);
-  }
-  const data = await res.json();
-  return { valueRanges: data.valueRanges || [] };
+  return runWithDedupeAndRetry(
+    cacheKey,
+    VALUES_CACHE_TTL_MS,
+    async () => {
+      if (shouldUseBridge(accessToken)) {
+        const res = await callGoogleBridge<{ valueRanges?: Array<{ range?: string; values?: any[][] }> }>('batchGetValues', {
+          spreadsheetId,
+          ranges: rawRanges
+        });
+        if (!res.ok || !res.data) {
+          const err: any = new Error(`Failed to fetch values from Google Sheet ranges. Code: ${res.status}${res.error ? ` - ${res.error}` : ''}`);
+          err.status = res.status;
+          throw err;
+        }
+        return { valueRanges: res.data.valueRanges || [] };
+      }
+
+      const rangesQuery = rawRanges.map(r => encodeURIComponent(r)).join('&ranges=');
+      const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?ranges=${rangesQuery}`, {
+        method: 'GET',
+        headers: { 'Authorization': `Bearer ${accessToken}` }
+      });
+      if (!res.ok) {
+        let errText = `Code: ${res.status}`;
+        try {
+          const errJson = await res.json();
+          if (errJson.error?.message) errText += ` - ${errJson.error.message}`;
+        } catch {}
+        const err: any = new Error(`Failed to fetch values from Google Sheet ranges. ${errText}`);
+        err.status = res.status;
+        throw err;
+      }
+      const data = await res.json();
+      return { valueRanges: data.valueRanges || [] };
+    }
+  );
 };
 
 const sheetsAppendValues = async (
@@ -186,6 +328,7 @@ const sheetsAppendValues = async (
 ): Promise<MutationResponse> => {
   if (shouldUseBridge(accessToken)) {
     const res = await callGoogleBridge('appendValues', { spreadsheetId, range: rawRange, values });
+    if (res.ok) invalidateSpreadsheetCache(spreadsheetId);
     return { ok: res.ok, status: res.status, error: res.error };
   }
 
@@ -202,6 +345,7 @@ const sheetsAppendValues = async (
     const errText = await res.text();
     return { ok: false, status: res.status, error: errText };
   }
+  invalidateSpreadsheetCache(spreadsheetId);
   return { ok: true, status: 200 };
 };
 
@@ -213,6 +357,7 @@ const sheetsUpdateValues = async (
 ): Promise<MutationResponse> => {
   if (shouldUseBridge(accessToken)) {
     const res = await callGoogleBridge('updateValues', { spreadsheetId, range: rawRange, values });
+    if (res.ok) invalidateSpreadsheetCache(spreadsheetId);
     return { ok: res.ok, status: res.status, error: res.error };
   }
 
@@ -229,6 +374,7 @@ const sheetsUpdateValues = async (
     const errText = await res.text();
     return { ok: false, status: res.status, error: errText };
   }
+  invalidateSpreadsheetCache(spreadsheetId);
   return { ok: true, status: 200 };
 };
 
@@ -239,6 +385,7 @@ const sheetsClearValues = async (
 ): Promise<MutationResponse> => {
   if (shouldUseBridge(accessToken)) {
     const res = await callGoogleBridge('clearValues', { spreadsheetId, range: rawRange });
+    if (res.ok) invalidateSpreadsheetCache(spreadsheetId);
     return { ok: res.ok, status: res.status, error: res.error };
   }
 
@@ -254,6 +401,7 @@ const sheetsClearValues = async (
     const errText = await res.text();
     return { ok: false, status: res.status, error: errText };
   }
+  invalidateSpreadsheetCache(spreadsheetId);
   return { ok: true, status: 200 };
 };
 
@@ -264,6 +412,7 @@ const sheetsAddSheet = async (
 ): Promise<MutationResponse> => {
   if (shouldUseBridge(accessToken)) {
     const res = await callGoogleBridge('addSheet', { spreadsheetId, title });
+    if (res.ok) invalidateSpreadsheetCache(spreadsheetId);
     return { ok: res.ok, status: res.status, error: res.error };
   }
 
@@ -281,6 +430,7 @@ const sheetsAddSheet = async (
     const errText = await res.text();
     return { ok: false, status: res.status, error: errText };
   }
+  invalidateSpreadsheetCache(spreadsheetId);
   return { ok: true, status: 200 };
 };
 
@@ -916,17 +1066,40 @@ export const fetchPMFleetAndScheduleRecords = async (
   }
   const uniqueMachines = new Map<string, MachineAggregate>();
 
-  const sheetResponses = await Promise.all(
-    sheets.map(async (sheet) => {
-      try {
-        const res = await sheetsGetValues(spreadsheetId, `'${sheet}'!A1:ZZ`, accessToken);
-        return { sheet, res };
-      } catch (err) {
-        console.warn(`Error fetching PM sheet ${sheet}:`, err);
-        return { sheet, res: { ok: false, status: 500, values: [] } as ValuesResponse };
-      }
-    })
-  );
+  let sheetResponses: Array<{ sheet: string; res: ValuesResponse }> = [];
+  try {
+    const metaData = await sheetsGetMeta(spreadsheetId, accessToken);
+    const existingSet = new Set((metaData.sheets || []).map((s: any) => String(s.properties?.title || '').trim()));
+    const targetSheets = sheets.filter(s => existingSet.has(s));
+    if (targetSheets.length > 0) {
+      const batch = await sheetsBatchGetValues(
+        spreadsheetId,
+        targetSheets.map(s => `'${s}'!A1:ZZ`),
+        accessToken
+      );
+      sheetResponses = targetSheets.map((sheet, idx) => ({
+        sheet,
+        res: {
+          ok: true,
+          status: 200,
+          values: batch.valueRanges?.[idx]?.values || []
+        }
+      }));
+    }
+  } catch (batchErr) {
+    console.warn('Batch PM fetch failed, falling back to per-sheet fetch:', batchErr);
+    sheetResponses = await Promise.all(
+      sheets.map(async (sheet) => {
+        try {
+          const res = await sheetsGetValues(spreadsheetId, `'${sheet}'!A1:ZZ`, accessToken);
+          return { sheet, res };
+        } catch (err) {
+          console.warn(`Error fetching PM sheet ${sheet}:`, err);
+          return { sheet, res: { ok: false, status: 500, values: [] } as ValuesResponse };
+        }
+      })
+    );
+  }
 
   for (const { sheet, res } of sheetResponses) {
     if (!res.ok) {
@@ -1380,6 +1553,138 @@ export const fetchSpreadsheetTabs = async (spreadsheetId: string, accessToken: s
   }
 };
 
+export const QUOTATION_STATUS_OPTIONS = [
+  'ดำเนินการแล้ว',
+  'กำลังดำเนินการ',
+  'ไม่อนุมัติ'
+] as const;
+
+export type QuotationStatus = (typeof QUOTATION_STATUS_OPTIONS)[number];
+
+export const normalizeQuotationStatus = (raw?: string): QuotationStatus | 'ยังไม่ระบุ' => {
+  const s = String(raw || '').trim();
+  if (!s) return 'ยังไม่ระบุ';
+  if (s === 'ดำเนินการแล้ว' || s.includes('ดำเนินการแล้ว')) return 'ดำเนินการแล้ว';
+  if (s === 'ไม่อนุมัติ' || s.includes('ไม่อนุมัติ')) return 'ไม่อนุมัติ';
+  if (s === 'กำลังดำเนินการ' || s.includes('กำลังดำเนินการ')) return 'กำลังดำเนินการ';
+  return 'ยังไม่ระบุ';
+};
+
+export const extractQuotationMonthYear = (
+  dateStr?: string,
+  fallbackText?: string
+): { key: string; sortKey: number; monthNum: number; year: number } => {
+  const raw = String(dateStr || '').trim();
+  const normalizeYr = (yRaw: number): number => {
+    if (yRaw > 2400) return yRaw - 543;
+    if (yRaw < 100) return yRaw >= 60 ? (yRaw + 2500) - 543 : 2000 + yRaw;
+    return yRaw;
+  };
+
+  const build = (m: number, yRaw: number) => {
+    if (m < 1 || m > 12) return null;
+    const y = normalizeYr(yRaw);
+    const mm = String(m).padStart(2, '0');
+    return { key: `${mm}/${y}`, sortKey: y * 100 + m, monthNum: m, year: y };
+  };
+
+  if (raw) {
+    const iso = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if (iso) {
+      const res = build(parseInt(iso[2], 10), parseInt(iso[1], 10));
+      if (res) return res;
+    }
+
+    const dmy = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
+    if (dmy) {
+      const p0 = parseInt(dmy[1], 10);
+      const p1 = parseInt(dmy[2], 10);
+      const p2 = parseInt(dmy[3], 10);
+      const m = p0 > 12 ? p1 : p1 > 12 ? p0 : p1;
+      const res = build(m, p2);
+      if (res) return res;
+    }
+
+    const my = raw.match(/^(\d{1,2})[-/.](\d{4})$/);
+    if (my) {
+      const res = build(parseInt(my[1], 10), parseInt(my[2], 10));
+      if (res) return res;
+    }
+
+    const thaiMonths: Array<{ keys: string[]; m: number }> = [
+      { keys: ['มกราคม', 'ม.ค.', 'jan'], m: 1 },
+      { keys: ['กุมภาพันธ์', 'ก.พ.', 'feb'], m: 2 },
+      { keys: ['มีนาคม', 'มี.ค.', 'mar'], m: 3 },
+      { keys: ['เมษายน', 'เม.ย.', 'apr'], m: 4 },
+      { keys: ['พฤษภาคม', 'พ.ค.', 'may'], m: 5 },
+      { keys: ['มิถุนายน', 'มิ.ย.', 'jun'], m: 6 },
+      { keys: ['กรกฎาคม', 'ก.ค.', 'jul'], m: 7 },
+      { keys: ['สิงหาคม', 'ส.ค.', 'aug'], m: 8 },
+      { keys: ['กันยายน', 'ก.ย.', 'sep'], m: 9 },
+      { keys: ['ตุลาคม', 'ต.ค.', 'oct'], m: 10 },
+      { keys: ['พฤศจิกายน', 'พ.ย.', 'nov'], m: 11 },
+      { keys: ['ธันวาคม', 'ธ.ค.', 'dec'], m: 12 }
+    ];
+    const low = raw.toLowerCase();
+    for (const tm of thaiMonths) {
+      if (tm.keys.some(k => low.includes(k))) {
+        const yMatch = raw.match(/(\d{4})/) || raw.match(/(\d{2})$/);
+        const yVal = yMatch ? parseInt(yMatch[1], 10) : 2026;
+        const res = build(tm.m, yVal);
+        if (res) return res;
+      }
+    }
+  }
+
+  if (fallbackText) {
+    const qMatch = fallbackText.match(/20(2\d)[-_]?([01]\d)/);
+    if (qMatch) {
+      const res = build(parseInt(qMatch[2], 10), parseInt(`20${qMatch[1]}`, 10));
+      if (res) return res;
+    }
+  }
+
+  return { key: 'Unknown', sortKey: 0, monthNum: 0, year: 0 };
+};
+
+const syncedQuotationHeaderSpreadsheets = new Set<string>();
+
+const ensureQuotationSheetAndStatusHeader = async (
+  spreadsheetId: string,
+  accessToken: string,
+  createIfMissing = false
+): Promise<void> => {
+  const sheetName = 'Quotations';
+  if (syncedQuotationHeaderSpreadsheets.has(spreadsheetId)) return;
+
+  try {
+    const metaData = await sheetsGetMeta(spreadsheetId, accessToken);
+    const existingSheetTitles = (metaData.sheets || []).map((s: any) => s.properties.title);
+    if (!existingSheetTitles.includes(sheetName)) {
+      if (!createIfMissing) return;
+      await sheetsAddSheet(spreadsheetId, sheetName, accessToken);
+      await sheetsUpdateValues(
+        spreadsheetId,
+        `${sheetName}!A1:K1`,
+        [["ชื่อไฟล์", "วันที่", "เลขที่", "ชื่องาน", "รายละเอียด", "จำนวนเงินรวมทั้งสิ้น", "ประเภทงาน", "โอกาสได้งาน (%)", "ID", "ชื่อลูกค้า", "สถานะ"]],
+        accessToken
+      );
+      syncedQuotationHeaderSpreadsheets.add(spreadsheetId);
+      return;
+    }
+
+    const headerRes = await sheetsGetValues(spreadsheetId, `${sheetName}!A1:K1`, accessToken);
+    const row1 = headerRes.values?.[0] || [];
+    const currentK1 = row1[10] ? String(row1[10]).trim() : '';
+    if (currentK1 !== 'สถานะ') {
+      await sheetsUpdateValues(spreadsheetId, `${sheetName}!K1`, [['สถานะ']], accessToken);
+    }
+    syncedQuotationHeaderSpreadsheets.add(spreadsheetId);
+  } catch (err) {
+    console.warn("ensureQuotationSheetAndStatusHeader warning:", err);
+  }
+};
+
 /**
  * Appends a quotation to the "Quotations" sheet.
  */
@@ -1389,21 +1694,7 @@ export const appendQuotation = async (
   accessToken: string
 ): Promise<void> => {
   const sheetName = 'Quotations';
-  try {
-    const metaData = await sheetsGetMeta(spreadsheetId, accessToken);
-    const existingSheetTitles = (metaData.sheets || []).map((s: any) => s.properties.title);
-    if (!existingSheetTitles.includes(sheetName)) {
-      await sheetsAddSheet(spreadsheetId, sheetName, accessToken);
-      await sheetsUpdateValues(
-        spreadsheetId,
-        `${sheetName}!A1:J1`,
-        [["ชื่อไฟล์", "วันที่", "เลขที่", "ชื่องาน", "รายละเอียด", "จำนวนเงินรวมทั้งสิ้น", "ประเภทงาน", "โอกาสได้งาน (%)", "ID", "ชื่อลูกค้า"]],
-        accessToken
-      );
-    }
-  } catch (err) {
-    console.warn("appendQuotation metadata check warning:", err);
-  }
+  await ensureQuotationSheetAndStatusHeader(spreadsheetId, accessToken, true);
 
   const rowValues = [
     data.fileName || '',
@@ -1415,7 +1706,8 @@ export const appendQuotation = async (
     data.jobType || '',
     data.winRate || '',
     data.id || new Date().getTime().toString(),
-    data.customerName || ''
+    data.customerName || '',
+    data.status || 'กำลังดำเนินการ'
   ];
 
   const res = await sheetsAppendValues(spreadsheetId, `${sheetName}!A1`, [rowValues], accessToken);
@@ -1436,34 +1728,54 @@ export interface QuotationRecord {
   id: string;
   rowIndex: number;
   customerName?: string;
+  status?: string;
 }
 
 export const fetchQuotations = async (
   spreadsheetId: string,
-  accessToken: string
+  accessToken: string,
+  forceRefresh = false
 ): Promise<QuotationRecord[]> => {
   const sheetName = 'Quotations';
-  const res = await sheetsGetValues(spreadsheetId, `${sheetName}!A2:J1000`, accessToken);
+  if (forceRefresh) {
+    invalidateSpreadsheetCache(spreadsheetId);
+  }
+  const res = await sheetsGetValues(spreadsheetId, `${sheetName}!A1:K1000`, accessToken);
 
   if (!res.ok) {
     if (res.status === 400 || res.status === 404) return [];
     throw new Error(res.error || 'Failed to fetch quotations');
   }
 
-  const rows = res.values || [];
-  return rows.map((row: any[], index: number) => ({
-    fileName: row[0] ? String(row[0]) : '',
-    date: row[1] ? String(row[1]) : '',
-    quotationNumber: row[2] ? String(row[2]) : '',
-    jobName: row[3] ? String(row[3]) : '',
-    description: row[4] ? String(row[4]) : '',
-    totalAmount: row[5] !== undefined && row[5] !== '' ? parseFloat(String(row[5]).replace(/[^0-9.-]+/g, "")) || 0 : 0,
-    jobType: row[6] ? String(row[6]) : 'PM',
-    winRate: row[7] !== undefined && row[7] !== '' ? parseInt(String(row[7]), 10) || 0 : 0,
-    id: row[8] ? String(row[8]) : '',
-    customerName: row[9] ? String(row[9]) : '',
-    rowIndex: index + 2
-  }));
+  const allRows = res.values || [];
+  if (allRows.length === 0) return [];
+
+  const headerRow = allRows[0] || [];
+  const currentK1 = headerRow[10] ? String(headerRow[10]).trim() : '';
+  if (currentK1 === 'สถานะ') {
+    syncedQuotationHeaderSpreadsheets.add(spreadsheetId);
+  } else if (!syncedQuotationHeaderSpreadsheets.has(spreadsheetId)) {
+    syncedQuotationHeaderSpreadsheets.add(spreadsheetId);
+    sheetsUpdateValues(spreadsheetId, `${sheetName}!K1`, [['สถานะ']], accessToken).catch(() => {});
+  }
+
+  const rows = allRows.slice(1);
+  return rows
+    .map((row: any[], index: number) => ({
+      fileName: row[0] ? String(row[0]) : '',
+      date: row[1] ? String(row[1]) : '',
+      quotationNumber: row[2] ? String(row[2]) : '',
+      jobName: row[3] ? String(row[3]) : '',
+      description: row[4] ? String(row[4]) : '',
+      totalAmount: row[5] !== undefined && row[5] !== '' ? parseFloat(String(row[5]).replace(/[^0-9.-]+/g, "")) || 0 : 0,
+      jobType: row[6] ? String(row[6]) : 'PM',
+      winRate: row[7] !== undefined && row[7] !== '' ? parseInt(String(row[7]), 10) || 0 : 0,
+      id: row[8] ? String(row[8]) : '',
+      customerName: row[9] ? String(row[9]) : '',
+      status: row[10] ? String(row[10]).trim() : '',
+      rowIndex: index + 2
+    }))
+    .filter((q: QuotationRecord) => Boolean(q.fileName || q.date || q.quotationNumber || q.jobName || q.customerName || q.totalAmount || q.id));
 };
 
 export const updateQuotationWinRate = async (
@@ -1471,16 +1783,42 @@ export const updateQuotationWinRate = async (
   rowIndex: number,
   winRate: number,
   jobType: string,
-  accessToken: string
+  accessToken: string,
+  status?: string
 ): Promise<void> => {
   const sheetName = 'Quotations';
+  await ensureQuotationSheetAndStatusHeader(spreadsheetId, accessToken, false);
+
   const range = `${sheetName}!G${rowIndex}:H${rowIndex}`;
   const res = await sheetsUpdateValues(spreadsheetId, range, [[jobType, winRate]], accessToken);
 
   if (!res.ok) {
     throw new Error(res.error || 'Failed to update quotation data');
   }
+
+  if (status !== undefined) {
+    const statusRange = `${sheetName}!K${rowIndex}`;
+    const statusRes = await sheetsUpdateValues(spreadsheetId, statusRange, [[status]], accessToken);
+    if (!statusRes.ok) {
+      throw new Error(statusRes.error || 'Failed to update quotation status');
+    }
+  }
 };
+
+export const updateQuotationStatus = async (
+  spreadsheetId: string,
+  rowIndex: number,
+  status: string,
+  accessToken: string
+): Promise<void> => {
+  const sheetName = 'Quotations';
+  await ensureQuotationSheetAndStatusHeader(spreadsheetId, accessToken, false);
+  const res = await sheetsUpdateValues(spreadsheetId, `${sheetName}!K${rowIndex}`, [[status]], accessToken);
+  if (!res.ok) {
+    throw new Error(res.error || 'Failed to update quotation status');
+  }
+};
+
 
 // ---------------- Dispatch Schedule ---------------- //
 export const fetchDispatchRecords = async (spreadsheetId: string, accessToken: string): Promise<import('./types').DispatchRecord[]> => {

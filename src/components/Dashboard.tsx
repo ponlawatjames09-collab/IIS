@@ -2,8 +2,8 @@ import * as XLSX from "xlsx";
 import React, { useMemo, useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, ComposedChart } from 'recharts';
 import { ServiceJob, SystemSettings, CMStatusRecord, PMScheduleItem, PMFleetSummary } from '../types';
-import { fetchCMStatusRecords, fetchPMFleetAndScheduleRecords, fetchCMOnCallRecords } from '../sheetsService';
-import { TrendingUp, Users, DollarSign, CheckCircle2, ShieldCheck, AlertTriangle, Briefcase, Clock, Activity, AlertCircle, Wrench, Package, Building2, CalendarDays, Download, Layers, ArrowRight } from 'lucide-react';
+import { fetchCMStatusRecords, fetchPMFleetAndScheduleRecords, fetchCMOnCallRecords, fetchQuotations, QuotationRecord, normalizeQuotationStatus, extractQuotationMonthYear } from '../sheetsService';
+import { TrendingUp, Users, DollarSign, CheckCircle2, ShieldCheck, AlertTriangle, Briefcase, Clock, Activity, AlertCircle, Wrench, Package, Building2, CalendarDays, Download, Layers, ArrowRight, FileText, XCircle } from 'lucide-react';
 
 interface DashboardProps {
   jobs: ServiceJob[];
@@ -20,6 +20,7 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
   const [cmOnCallRecords, setCmOnCallRecords] = useState<CMStatusRecord[]>([]);
   const [pmRecords, setPmRecords] = useState<PMScheduleItem[]>([]);
   const [pmFleetSummary, setPmFleetSummary] = useState<PMFleetSummary | null>(null);
+  const [quotations, setQuotations] = useState<QuotationRecord[]>([]);
   const [isLoadingExternal, setIsLoadingExternal] = useState(false);
 
   useEffect(() => {
@@ -46,6 +47,10 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
               setPmRecords(result.scheduleRecords);
               setPmFleetSummary(result.fleetSummary);
             }
+          }
+          if (settings.spreadsheetId) {
+            const qList = await fetchQuotations(settings.spreadsheetId, accessToken).catch(() => []);
+            setQuotations(qList);
           }
         }
       } catch (err) {
@@ -486,6 +491,99 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
     
     return { total, active, closed, byStatus };
   }, [cmOnCallRecords]);
+
+  // Quotation Overview & Monthly / Status Summary
+  const quotationMetrics = useMemo(() => {
+    const totals = {
+      totalCount: quotations.length,
+      totalAmount: 0,
+      doneCount: 0,
+      doneAmount: 0,
+      inProgressCount: 0,
+      inProgressAmount: 0,
+      rejectedCount: 0,
+      rejectedAmount: 0,
+      unspecifiedCount: 0,
+      unspecifiedAmount: 0
+    };
+
+    type MonthAgg = {
+      month: string;
+      sortKey: number;
+      totalCount: number;
+      totalAmount: number;
+      doneCount: number;
+      doneAmount: number;
+      inProgressCount: number;
+      inProgressAmount: number;
+      rejectedCount: number;
+      rejectedAmount: number;
+      unspecifiedCount: number;
+      unspecifiedAmount: number;
+    };
+
+    const byMonthMap: Record<string, MonthAgg> = {};
+
+    quotations.forEach(q => {
+      const amt = q.totalAmount || 0;
+      const status = normalizeQuotationStatus(q.status);
+      const { key: month, sortKey } = extractQuotationMonthYear(q.date, `${q.quotationNumber || ''} ${q.fileName || ''}`);
+
+      if (!byMonthMap[month]) {
+        byMonthMap[month] = {
+          month,
+          sortKey,
+          totalCount: 0,
+          totalAmount: 0,
+          doneCount: 0,
+          doneAmount: 0,
+          inProgressCount: 0,
+          inProgressAmount: 0,
+          rejectedCount: 0,
+          rejectedAmount: 0,
+          unspecifiedCount: 0,
+          unspecifiedAmount: 0
+        };
+      }
+
+      const m = byMonthMap[month];
+      totals.totalAmount += amt;
+      m.totalCount += 1;
+      m.totalAmount += amt;
+
+      if (status === 'ดำเนินการแล้ว') {
+        totals.doneCount += 1;
+        totals.doneAmount += amt;
+        m.doneCount += 1;
+        m.doneAmount += amt;
+      } else if (status === 'กำลังดำเนินการ') {
+        totals.inProgressCount += 1;
+        totals.inProgressAmount += amt;
+        m.inProgressCount += 1;
+        m.inProgressAmount += amt;
+      } else if (status === 'ไม่อนุมัติ') {
+        totals.rejectedCount += 1;
+        totals.rejectedAmount += amt;
+        m.rejectedCount += 1;
+        m.rejectedAmount += amt;
+      } else {
+        totals.unspecifiedCount += 1;
+        totals.unspecifiedAmount += amt;
+        m.unspecifiedCount += 1;
+        m.unspecifiedAmount += amt;
+      }
+    });
+
+    const monthlyList = Object.values(byMonthMap).sort((a, b) => a.sortKey - b.sortKey);
+
+    return {
+      ...totals,
+      monthlyList
+    };
+  }, [quotations]);
+
+  const formatTHB = (val: number) =>
+    new Intl.NumberFormat('th-TH', { style: 'currency', currency: 'THB', maximumFractionDigits: 0 }).format(val || 0);
 
   const handleExportExcel = () => {
     if (jobs.length === 0) return;
@@ -1492,6 +1590,195 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
           </div>
         </div>
       </div>
+
+      {/* QUOTATION OVERVIEW & MONTHLY / STATUS SUMMARY */}
+      <section className="bg-white rounded border border-slate-200 p-5 mt-4 mb-8 shadow-sm space-y-5" id="dashboard-quotation-overview">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div className="flex items-center gap-2">
+            <FileText className="w-5 h-5 text-purple-600" />
+            <div>
+              <h2 className="font-bold text-sm text-slate-800 uppercase tracking-wider">
+                Quotation Summary Overview (ยอดรวมรายเดือน & สถานะใบเสนอราคา)
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                สรุปยอดใบเสนอราคาจากแผ่นงาน Quotations แยกตามสถานะ (ดำเนินการแล้ว / กำลังดำเนินการ / ไม่อนุมัติ) และสรุปรายเดือน
+              </p>
+            </div>
+          </div>
+          {onNavigateToTab && (
+            <button
+              onClick={() => onNavigateToTab('quotation-dashboard')}
+              className="self-start sm:self-auto px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>ดูรายละเอียด Quotation Dashboard</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Status Summary Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="p-4 rounded-lg border border-indigo-200 bg-indigo-50/60">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-indigo-700 uppercase tracking-wider">ยอดรวมใบเสนอราคาทั้งหมด</span>
+              <DollarSign className="w-4 h-4 text-indigo-600" />
+            </div>
+            <div className="text-2xl font-black font-mono text-indigo-900 mt-1.5">
+              {formatTHB(quotationMetrics.totalAmount)}
+            </div>
+            <div className="text-[11px] text-indigo-700 mt-1 font-medium">
+              รวมทั้งหมด <strong className="font-mono">{quotationMetrics.totalCount}</strong> รายการ
+            </div>
+          </div>
+
+          <div className="p-4 rounded-lg border border-emerald-200 bg-emerald-50/60">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider">ดำเนินการแล้ว</span>
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            </div>
+            <div className="text-2xl font-black font-mono text-emerald-800 mt-1.5">
+              {formatTHB(quotationMetrics.doneAmount)}
+            </div>
+            <div className="text-[11px] text-emerald-700 mt-1 flex items-center justify-between font-medium">
+              <span><strong className="font-mono">{quotationMetrics.doneCount}</strong> รายการ</span>
+              <span className="font-mono font-bold">
+                {quotationMetrics.totalAmount > 0 ? `${Math.round((quotationMetrics.doneAmount / quotationMetrics.totalAmount) * 100)}%` : '0%'}
+              </span>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-lg border border-amber-200 bg-amber-50/60">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-amber-700 uppercase tracking-wider">กำลังดำเนินการ</span>
+              <Clock className="w-4 h-4 text-amber-600" />
+            </div>
+            <div className="text-2xl font-black font-mono text-amber-800 mt-1.5">
+              {formatTHB(quotationMetrics.inProgressAmount)}
+            </div>
+            <div className="text-[11px] text-amber-700 mt-1 flex items-center justify-between font-medium">
+              <span><strong className="font-mono">{quotationMetrics.inProgressCount}</strong> รายการ</span>
+              <span className="font-mono font-bold">
+                {quotationMetrics.totalAmount > 0 ? `${Math.round((quotationMetrics.inProgressAmount / quotationMetrics.totalAmount) * 100)}%` : '0%'}
+              </span>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-lg border border-rose-200 bg-rose-50/60">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-rose-700 uppercase tracking-wider">ไม่อนุมัติ</span>
+              <XCircle className="w-4 h-4 text-rose-600" />
+            </div>
+            <div className="text-2xl font-black font-mono text-rose-800 mt-1.5">
+              {formatTHB(quotationMetrics.rejectedAmount)}
+            </div>
+            <div className="text-[11px] text-rose-700 mt-1 flex items-center justify-between font-medium">
+              <span><strong className="font-mono">{quotationMetrics.rejectedCount}</strong> รายการ</span>
+              <span className="font-mono font-bold">
+                {quotationMetrics.totalAmount > 0 ? `${Math.round((quotationMetrics.rejectedAmount / quotationMetrics.totalAmount) * 100)}%` : '0%'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {quotationMetrics.unspecifiedCount > 0 && (
+          <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded px-3 py-2 flex items-center justify-between">
+            <span>รายการเดิมที่ยังไม่ระบุสถานะ (ช่อง K ว่าง):</span>
+            <span className="font-mono font-bold">
+              {quotationMetrics.unspecifiedCount} รายการ ({formatTHB(quotationMetrics.unspecifiedAmount)})
+            </span>
+          </div>
+        )}
+
+        {/* Monthly Breakdown Chart + Monthly Summary Table */}
+        {quotationMetrics.monthlyList.length > 0 ? (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 pt-2">
+            <div className="border border-slate-200 rounded-lg p-4 bg-slate-50/40">
+              <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">
+                กราฟยอดใบเสนอราคารายเดือน (แยกตามสถานะ)
+              </h3>
+              <div className="h-64 w-full text-[11px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={quotationMetrics.monthlyList} margin={{ top: 10, right: 12, left: 0, bottom: 5 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                    <XAxis dataKey="month" tick={{ fontSize: 10, fill: '#475569' }} />
+                    <YAxis
+                      tick={{ fontSize: 10, fill: '#64748b' }}
+                      tickFormatter={(v) => (v >= 1000000 ? `${(v / 1000000).toFixed(1)}M` : v >= 1000 ? `${Math.round(v / 1000)}k` : `${v}`)}
+                    />
+                    <Tooltip formatter={(value: any, name: any) => [formatTHB(Number(value) || 0), name]} />
+                    <Legend wrapperStyle={{ fontSize: '10px' }} />
+                    <Bar dataKey="doneAmount" name="ดำเนินการแล้ว" stackId="q" fill="#10b981" />
+                    <Bar dataKey="inProgressAmount" name="กำลังดำเนินการ" stackId="q" fill="#f59e0b" />
+                    <Bar dataKey="rejectedAmount" name="ไม่อนุมัติ" stackId="q" fill="#f43f5e" />
+                    {quotationMetrics.unspecifiedCount > 0 && (
+                      <Bar dataKey="unspecifiedAmount" name="ยังไม่ระบุ" stackId="q" fill="#94a3b8" />
+                    )}
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200">
+                <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  ตารางสรุปยอดใบเสนอราคาแต่ละเดือน
+                </h3>
+              </div>
+              <div className="overflow-x-auto max-h-72">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-100/80 text-slate-600 border-b border-slate-200 sticky top-0">
+                    <tr>
+                      <th className="py-2 px-3">เดือน</th>
+                      <th className="py-2 px-3 text-center">จำนวน</th>
+                      <th className="py-2 px-3 text-right text-emerald-700">ดำเนินการแล้ว</th>
+                      <th className="py-2 px-3 text-right text-amber-700">กำลังดำเนินการ</th>
+                      <th className="py-2 px-3 text-right text-rose-700">ไม่อนุมัติ</th>
+                      <th className="py-2 px-3 text-right font-bold">ยอดรวม</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {quotationMetrics.monthlyList.map(m => (
+                      <tr key={m.month} className="hover:bg-slate-50">
+                        <td className="py-2 px-3 font-mono font-bold text-slate-800 whitespace-nowrap">{m.month}</td>
+                        <td className="py-2 px-3 text-center font-mono">{m.totalCount}</td>
+                        <td className="py-2 px-3 text-right font-mono text-emerald-700 whitespace-nowrap">
+                          {formatTHB(m.doneAmount)}
+                          <span className="text-[10px] text-slate-400 ml-1">({m.doneCount})</span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono text-amber-700 whitespace-nowrap">
+                          {formatTHB(m.inProgressAmount)}
+                          <span className="text-[10px] text-slate-400 ml-1">({m.inProgressCount})</span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono text-rose-700 whitespace-nowrap">
+                          {formatTHB(m.rejectedAmount)}
+                          <span className="text-[10px] text-slate-400 ml-1">({m.rejectedCount})</span>
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                          {formatTHB(m.totalAmount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot className="bg-slate-50 border-t-2 border-slate-200 font-bold">
+                    <tr>
+                      <td className="py-2 px-3 text-slate-800">รวมทั้งหมด</td>
+                      <td className="py-2 px-3 text-center font-mono">{quotationMetrics.totalCount}</td>
+                      <td className="py-2 px-3 text-right font-mono text-emerald-700 whitespace-nowrap">{formatTHB(quotationMetrics.doneAmount)}</td>
+                      <td className="py-2 px-3 text-right font-mono text-amber-700 whitespace-nowrap">{formatTHB(quotationMetrics.inProgressAmount)}</td>
+                      <td className="py-2 px-3 text-right font-mono text-rose-700 whitespace-nowrap">{formatTHB(quotationMetrics.rejectedAmount)}</td>
+                      <td className="py-2 px-3 text-right font-mono text-indigo-800 whitespace-nowrap">{formatTHB(quotationMetrics.totalAmount)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="py-6 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-lg">
+            ยังไม่มีข้อมูลใบเสนอราคาในแผ่นงาน Quotations
+          </div>
+        )}
+      </section>
     </div>
   );
 }

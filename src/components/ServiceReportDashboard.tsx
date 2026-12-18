@@ -50,6 +50,7 @@ import {
   fetchPMAssignmentsFromSheet,
   fetchQuotations,
   QuotationRecord,
+  normalizeQuotationStatus,
   MONTHS
 } from '../sheetsService';
 
@@ -100,7 +101,8 @@ export default function ServiceReportDashboard({
   const [activeReportSection, setActiveReportSection] = useState<'all' | 'engineer' | 'pm' | 'cm' | 'billing' | 'quotation' | 'kpi'>('all');
   const [cmBoardSourceFilter, setCmBoardSourceFilter] = useState<'All' | 'CMStatus' | 'CMOnCall'>('All');
   const [selectedQuotationMonth, setSelectedQuotationMonth] = useState<string>('ALL');
-  const [selectedQuotationType, setSelectedQuotationType] = useState<'CM' | 'ALL' | 'PM'>('CM');
+  const [selectedQuotationType, setSelectedQuotationType] = useState<'CM' | 'ALL' | 'PM'>('ALL');
+  const [selectedQuotationStatus, setSelectedQuotationStatus] = useState<'ALL' | 'ดำเนินการแล้ว' | 'กำลังดำเนินการ' | 'ไม่อนุมัติ' | 'ยังไม่ระบุ'>('ALL');
 
   const loadAllReportData = async () => {
     if (!accessToken) return;
@@ -623,9 +625,11 @@ export default function ServiceReportDashboard({
         : rawType.includes('PM')
         ? 'PM'
         : 'CM';
+      const normStatus = normalizeQuotationStatus(q.status);
       return {
         ...q,
         normalizedJobType: normType,
+        normalizedStatus: normStatus,
         monthKey: parsed ? parsed.monthKey : 'UNKNOWN',
         monthLabelTh: parsed ? parsed.labelTh : 'ไม่ระบุเดือน',
         monthNum: parsed ? parsed.monthNum : '99',
@@ -642,6 +646,12 @@ export default function ServiceReportDashboard({
       cmAmount: number;
       pmCount: number;
       pmAmount: number;
+      doneCount: number;
+      doneAmount: number;
+      inProgressCount: number;
+      inProgressAmount: number;
+      rejectedCount: number;
+      rejectedAmount: number;
       totalCount: number;
       totalAmount: number;
     }> = {};
@@ -658,6 +668,12 @@ export default function ServiceReportDashboard({
         cmAmount: 0,
         pmCount: 0,
         pmAmount: 0,
+        doneCount: 0,
+        doneAmount: 0,
+        inProgressCount: 0,
+        inProgressAmount: 0,
+        rejectedCount: 0,
+        rejectedAmount: 0,
         totalCount: 0,
         totalAmount: 0
       };
@@ -673,19 +689,36 @@ export default function ServiceReportDashboard({
           cmAmount: 0,
           pmCount: 0,
           pmAmount: 0,
+          doneCount: 0,
+          doneAmount: 0,
+          inProgressCount: 0,
+          inProgressAmount: 0,
+          rejectedCount: 0,
+          rejectedAmount: 0,
           totalCount: 0,
           totalAmount: 0
         };
       }
       const bucket = monthlyBreakdownMap[key];
+      const amt = q.totalAmount || 0;
       bucket.totalCount += 1;
-      bucket.totalAmount += (q.totalAmount || 0);
+      bucket.totalAmount += amt;
       if (q.normalizedJobType === 'CM') {
         bucket.cmCount += 1;
-        bucket.cmAmount += (q.totalAmount || 0);
+        bucket.cmAmount += amt;
       } else {
         bucket.pmCount += 1;
-        bucket.pmAmount += (q.totalAmount || 0);
+        bucket.pmAmount += amt;
+      }
+      if (q.normalizedStatus === 'ดำเนินการแล้ว') {
+        bucket.doneCount += 1;
+        bucket.doneAmount += amt;
+      } else if (q.normalizedStatus === 'กำลังดำเนินการ') {
+        bucket.inProgressCount += 1;
+        bucket.inProgressAmount += amt;
+      } else if (q.normalizedStatus === 'ไม่อนุมัติ') {
+        bucket.rejectedCount += 1;
+        bucket.rejectedAmount += amt;
       }
     });
 
@@ -693,9 +726,6 @@ export default function ServiceReportDashboard({
     const monthsWithData = monthlySummaries.filter(m => m.totalCount > 0);
 
     // Filter quotations according to selectedQuotationMonth
-    // - 'ALL': show all months
-    // - 'SYNC': sync with top header activeMonthYear
-    // - Specific monthKey (e.g. 'AUG2026', 'SEP2026', 'OCT2026'): filter that month
     const effectiveMonthFilter = selectedQuotationMonth === 'SYNC'
       ? (periodInfo.isYearly ? 'ALL' : activeMonthYear)
       : selectedQuotationMonth;
@@ -707,15 +737,49 @@ export default function ServiceReportDashboard({
     const cmQuotations = monthFilteredQuotations.filter(q => q.normalizedJobType === 'CM');
     const pmQuotations = monthFilteredQuotations.filter(q => q.normalizedJobType === 'PM');
 
-    const displayedQuotationsList = selectedQuotationType === 'CM'
+    const typeFilteredQuotations = selectedQuotationType === 'CM'
       ? cmQuotations
       : selectedQuotationType === 'PM'
       ? pmQuotations
       : monthFilteredQuotations;
 
+    const displayedQuotationsList = selectedQuotationStatus === 'ALL'
+      ? typeFilteredQuotations
+      : typeFilteredQuotations.filter(q => q.normalizedStatus === selectedQuotationStatus);
+
     const totalCMQuotedAmount = cmQuotations.reduce((sum, q) => sum + (q.totalAmount || 0), 0);
     const weightedCMExpectedAmount = cmQuotations.reduce((sum, q) => sum + ((q.totalAmount || 0) * ((q.winRate || 0) / 100)), 0);
     const totalAllQuotedAmount = monthFilteredQuotations.reduce((sum, q) => sum + (q.totalAmount || 0), 0);
+
+    // Status aggregates for current type + month scope
+    const statusTotals = {
+      doneCount: 0,
+      doneAmount: 0,
+      inProgressCount: 0,
+      inProgressAmount: 0,
+      rejectedCount: 0,
+      rejectedAmount: 0,
+      unspecifiedCount: 0,
+      unspecifiedAmount: 0,
+      scopeCount: typeFilteredQuotations.length,
+      scopeAmount: typeFilteredQuotations.reduce((sum, q) => sum + (q.totalAmount || 0), 0)
+    };
+    typeFilteredQuotations.forEach(q => {
+      const amt = q.totalAmount || 0;
+      if (q.normalizedStatus === 'ดำเนินการแล้ว') {
+        statusTotals.doneCount += 1;
+        statusTotals.doneAmount += amt;
+      } else if (q.normalizedStatus === 'กำลังดำเนินการ') {
+        statusTotals.inProgressCount += 1;
+        statusTotals.inProgressAmount += amt;
+      } else if (q.normalizedStatus === 'ไม่อนุมัติ') {
+        statusTotals.rejectedCount += 1;
+        statusTotals.rejectedAmount += amt;
+      } else {
+        statusTotals.unspecifiedCount += 1;
+        statusTotals.unspecifiedAmount += amt;
+      }
+    });
 
     const cmBoardPriceOfferCount = cmReport.boardStatusBreakdown.find(s => s.key === 'Submit a price offer')?.count || 0;
     const cmTrackerPaidRepairJobs = filteredJobs.filter(j => j.normalizedType === 'CM' && (j.warrantyStatus === 'Paid Repair' || (j.revenue || 0) > 0));
@@ -729,6 +793,7 @@ export default function ServiceReportDashboard({
       pmQuoteCount: pmQuotations.length,
       totalAllQuotesCount: monthFilteredQuotations.length,
       totalAllQuotedAmount,
+      statusTotals,
       cmBoardPriceOfferCount,
       cmTrackerPaidRepairCount: cmTrackerPaidRepairJobs.length,
       cmTrackerPaidRepairRevenue,
@@ -736,7 +801,7 @@ export default function ServiceReportDashboard({
       monthlySummaries,
       monthsWithData
     };
-  }, [quotations, selectedQuotationMonth, selectedQuotationType, activeMonthYear, periodInfo, cmReport, filteredJobs]);
+  }, [quotations, selectedQuotationMonth, selectedQuotationType, selectedQuotationStatus, activeMonthYear, periodInfo, cmReport, filteredJobs]);
 
   // Helper to calculate HH:MM duration in hours
   const parseTimeRangeHours = (startStr?: string, stopStr?: string): number => {
@@ -1268,6 +1333,7 @@ export default function ServiceReportDashboard({
       'ลูกค้า / โรงพยาบาล': q.customerName || '-',
       'ชื่องาน / รายละเอียด': q.jobName || q.description,
       'ประเภทงาน': q.jobType,
+      'สถานะ (ช่อง K)': q.normalizedStatus || q.status || 'ยังไม่ระบุ',
       'ยอดเสนอราคา (บาท)': q.totalAmount,
       'โอกาสได้งาน (%)': `${q.winRate}%`
     }));
@@ -2075,14 +2141,10 @@ export default function ServiceReportDashboard({
               >
                 <div className="text-[11px] font-bold uppercase opacity-80">รวมทุกเดือน (All)</div>
                 <div className="text-lg font-black font-mono mt-0.5">
-                  {quotations.filter(q => (q.jobType || 'CM').toUpperCase().includes('CM')).length} ใบ CM
+                  {quotations.length} ใบทั้งหมด
                 </div>
                 <div className="text-[11px] font-mono opacity-90 truncate">
-                  {formatTHB(
-                    quotations
-                      .filter(q => (q.jobType || 'CM').toUpperCase().includes('CM'))
-                      .reduce((s, q) => s + (q.totalAmount || 0), 0)
-                  )}
+                  {formatTHB(quotations.reduce((s, q) => s + (q.totalAmount || 0), 0))}
                 </div>
               </button>
 
@@ -2105,19 +2167,122 @@ export default function ServiceReportDashboard({
                         <span className="font-mono opacity-75">{m.monthKey}</span>
                       </div>
                       <div className="flex items-baseline gap-2 mt-1">
-                        <span className="text-lg font-black font-mono">CM: {m.cmCount}</span>
-                        {m.pmCount > 0 && (
-                          <span className={`text-[11px] font-mono ${isSelected ? 'text-indigo-100' : 'text-slate-500'}`}>
-                            (PM: {m.pmCount})
-                          </span>
-                        )}
+                        <span className="text-lg font-black font-mono">{m.totalCount} ใบ</span>
+                        <span className={`text-[10px] font-mono ${isSelected ? 'text-indigo-100' : 'text-slate-500'}`}>
+                          (CM {m.cmCount} / PM {m.pmCount})
+                        </span>
                       </div>
                       <div className={`text-[11px] font-mono font-semibold mt-0.5 truncate ${isSelected ? 'text-white' : 'text-indigo-700'}`}>
-                        {formatTHB(m.cmAmount)}
+                        {formatTHB(m.totalAmount)}
+                      </div>
+                      <div className={`text-[10px] mt-1 flex items-center gap-1.5 font-mono ${isSelected ? 'text-indigo-100' : 'text-slate-500'}`}>
+                        <span>แล้ว:{m.doneCount}</span>
+                        <span>·</span>
+                        <span>รอ:{m.inProgressCount}</span>
+                        <span>·</span>
+                        <span>ไม่:{m.rejectedCount}</span>
                       </div>
                     </button>
                   );
                 })}
+            </div>
+          </div>
+
+          {/* Status Filter & Breakdown Cards */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                สรุปตามสถานะใบเสนอราคา (ช่อง K) — {quotationReport.effectiveMonthFilter === 'ALL' ? 'ทุกเดือน' : quotationReport.effectiveMonthFilter}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['ALL', 'ดำเนินการแล้ว', 'กำลังดำเนินการ', 'ไม่อนุมัติ', ...(quotationReport.statusTotals.unspecifiedCount > 0 ? ['ยังไม่ระบุ'] : [])] as const).map(st => (
+                  <button
+                    key={st}
+                    onClick={() => setSelectedQuotationStatus(st)}
+                    className={`px-2.5 py-1 rounded text-xs font-bold border transition-colors cursor-pointer ${
+                      selectedQuotationStatus === st
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {st === 'ALL' ? 'ทุกสถานะ' : st}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="p-4 rounded-lg border border-indigo-200 bg-indigo-50/50">
+                <p className="text-xs font-bold text-indigo-800 uppercase tracking-wider">
+                  ยอดรวมใบเสนอราคา ({selectedQuotationType === 'ALL' ? 'ทุกประเภท' : selectedQuotationType})
+                </p>
+                <p className="text-2xl font-black font-mono text-indigo-800 mt-1">
+                  {formatTHB(quotationReport.statusTotals.scopeAmount)}
+                </p>
+                <p className="text-xs text-indigo-700/80 mt-1">
+                  จำนวน {quotationReport.statusTotals.scopeCount} ใบ (CM {quotationReport.cmQuoteCount} · PM {quotationReport.pmQuoteCount})
+                </p>
+              </div>
+
+              <div
+                onClick={() => setSelectedQuotationStatus(selectedQuotationStatus === 'ดำเนินการแล้ว' ? 'ALL' : 'ดำเนินการแล้ว')}
+                className={`p-4 rounded-lg border cursor-pointer transition-all ${
+                  selectedQuotationStatus === 'ดำเนินการแล้ว' ? 'border-emerald-500 ring-2 ring-emerald-400/30 bg-emerald-50' : 'border-emerald-200 bg-emerald-50/50 hover:bg-emerald-50'
+                }`}
+              >
+                <p className="text-xs font-bold text-emerald-800 uppercase tracking-wider">ดำเนินการแล้ว</p>
+                <p className="text-2xl font-black font-mono text-emerald-700 mt-1">
+                  {formatTHB(quotationReport.statusTotals.doneAmount)}
+                </p>
+                <p className="text-xs text-emerald-700 mt-1 font-semibold">
+                  {quotationReport.statusTotals.doneCount} รายการ
+                  {quotationReport.statusTotals.scopeAmount > 0 && (
+                    <span className="ml-1.5 font-mono">
+                      ({Math.round((quotationReport.statusTotals.doneAmount / quotationReport.statusTotals.scopeAmount) * 100)}%)
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              <div
+                onClick={() => setSelectedQuotationStatus(selectedQuotationStatus === 'กำลังดำเนินการ' ? 'ALL' : 'กำลังดำเนินการ')}
+                className={`p-4 rounded-lg border cursor-pointer transition-all ${
+                  selectedQuotationStatus === 'กำลังดำเนินการ' ? 'border-amber-500 ring-2 ring-amber-400/30 bg-amber-50' : 'border-amber-200 bg-amber-50/50 hover:bg-amber-50'
+                }`}
+              >
+                <p className="text-xs font-bold text-amber-800 uppercase tracking-wider">กำลังดำเนินการ</p>
+                <p className="text-2xl font-black font-mono text-amber-700 mt-1">
+                  {formatTHB(quotationReport.statusTotals.inProgressAmount)}
+                </p>
+                <p className="text-xs text-amber-700 mt-1 font-semibold">
+                  {quotationReport.statusTotals.inProgressCount} รายการ
+                  {quotationReport.statusTotals.scopeAmount > 0 && (
+                    <span className="ml-1.5 font-mono">
+                      ({Math.round((quotationReport.statusTotals.inProgressAmount / quotationReport.statusTotals.scopeAmount) * 100)}%)
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              <div
+                onClick={() => setSelectedQuotationStatus(selectedQuotationStatus === 'ไม่อนุมัติ' ? 'ALL' : 'ไม่อนุมัติ')}
+                className={`p-4 rounded-lg border cursor-pointer transition-all ${
+                  selectedQuotationStatus === 'ไม่อนุมัติ' ? 'border-rose-500 ring-2 ring-rose-400/30 bg-rose-50' : 'border-rose-200 bg-rose-50/50 hover:bg-rose-50'
+                }`}
+              >
+                <p className="text-xs font-bold text-rose-800 uppercase tracking-wider">ไม่อนุมัติ</p>
+                <p className="text-2xl font-black font-mono text-rose-700 mt-1">
+                  {formatTHB(quotationReport.statusTotals.rejectedAmount)}
+                </p>
+                <p className="text-xs text-rose-700 mt-1 font-semibold">
+                  {quotationReport.statusTotals.rejectedCount} รายการ
+                  {quotationReport.statusTotals.scopeAmount > 0 && (
+                    <span className="ml-1.5 font-mono">
+                      ({Math.round((quotationReport.statusTotals.rejectedAmount / quotationReport.statusTotals.scopeAmount) * 100)}%)
+                    </span>
+                  )}
+                </p>
+              </div>
             </div>
           </div>
 
@@ -2167,6 +2332,9 @@ export default function ServiceReportDashboard({
                 <span className="text-indigo-700">
                   {quotationReport.effectiveMonthFilter === 'ALL' ? 'แสดงทุกเดือน' : `งวดเดือน ${quotationReport.effectiveMonthFilter}`}
                 </span>
+                {selectedQuotationStatus !== 'ALL' && (
+                  <span className="text-slate-700"> · สถานะ: {selectedQuotationStatus}</span>
+                )}
               </h3>
               <span className="text-xs font-mono text-slate-600 font-bold">
                 แสดง {quotationReport.cmQuotationsList.length} รายการ · ยอดรวม{' '}
@@ -2181,6 +2349,7 @@ export default function ServiceReportDashboard({
                     <th className="py-2.5 px-4">วันที่ใบเสนอราคา</th>
                     <th className="py-2.5 px-4">เลขที่ใบเสนอราคา</th>
                     <th className="py-2.5 px-4">ประเภท</th>
+                    <th className="py-2.5 px-4">สถานะ (ช่อง K)</th>
                     <th className="py-2.5 px-4">โรงพยาบาล / ลูกค้า</th>
                     <th className="py-2.5 px-4">รายละเอียดงานซ่อม</th>
                     <th className="py-2.5 px-4 text-right">โอกาสได้งาน (Win Rate)</th>
@@ -2190,29 +2359,45 @@ export default function ServiceReportDashboard({
                 <tbody className="divide-y divide-slate-100">
                   {quotationReport.cmQuotationsList.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-slate-400">
-                        ไม่พบรายการใบเสนอราคาในเดือนที่เลือก ({quotationReport.effectiveMonthFilter}) — สามารถกดปุ่ม &ldquo;รวมทุกเดือน (All)&rdquo; ด้านบนเพื่อดูรายการทั้งหมดได้
+                      <td colSpan={9} className="py-8 text-center text-slate-400">
+                        ไม่พบรายการใบเสนอราคาตามตัวกรองที่เลือก ({quotationReport.effectiveMonthFilter})
                       </td>
                     </tr>
                   ) : (
-                    quotationReport.cmQuotationsList.map((q: any, idx: number) => (
-                      <tr key={q.id || idx} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-4 font-mono font-bold text-slate-700 whitespace-nowrap">
-                          {q.monthLabelTh || q.monthKey}
-                        </td>
-                        <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap">{q.date || '-'}</td>
-                        <td className="py-2.5 px-4 font-mono font-bold text-indigo-700 whitespace-nowrap">{q.quotationNumber || '-'}</td>
-                        <td className="py-2.5 px-4 font-mono font-bold text-slate-700">{q.normalizedJobType || q.jobType}</td>
-                        <td className="py-2.5 px-4 font-semibold text-slate-800">{q.customerName || '-'}</td>
-                        <td className="py-2.5 px-4 text-slate-600 max-w-md truncate" title={q.jobName || q.description}>
-                          {q.jobName || q.description || '-'}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-700">{q.winRate || 0}%</td>
-                        <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                          {formatTHB(q.totalAmount)}
-                        </td>
-                      </tr>
-                    ))
+                    quotationReport.cmQuotationsList.map((q: any, idx: number) => {
+                      const st = q.normalizedStatus || 'ยังไม่ระบุ';
+                      const badgeCls =
+                        st === 'ดำเนินการแล้ว'
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                          : st === 'กำลังดำเนินการ'
+                          ? 'bg-amber-100 text-amber-800 border-amber-200'
+                          : st === 'ไม่อนุมัติ'
+                          ? 'bg-rose-100 text-rose-800 border-rose-200'
+                          : 'bg-slate-100 text-slate-600 border-slate-200';
+                      return (
+                        <tr key={q.id || idx} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4 font-mono font-bold text-slate-700 whitespace-nowrap">
+                            {q.monthLabelTh || q.monthKey}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap">{q.date || '-'}</td>
+                          <td className="py-2.5 px-4 font-mono font-bold text-indigo-700 whitespace-nowrap">{q.quotationNumber || '-'}</td>
+                          <td className="py-2.5 px-4 font-mono font-bold text-slate-700">{q.normalizedJobType || q.jobType}</td>
+                          <td className="py-2.5 px-4 whitespace-nowrap">
+                            <span className={`inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${badgeCls}`}>
+                              {st}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 font-semibold text-slate-800">{q.customerName || '-'}</td>
+                          <td className="py-2.5 px-4 text-slate-600 max-w-md truncate" title={q.jobName || q.description}>
+                            {q.jobName || q.description || '-'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-700">{q.winRate || 0}%</td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                            {formatTHB(q.totalAmount)}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

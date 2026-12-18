@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { UploadCloud, FileText, CheckCircle2, AlertCircle, Loader2, Save, File, RefreshCw } from 'lucide-react';
 import { SystemSettings } from '../types';
+import { QUOTATION_STATUS_OPTIONS } from '../sheetsService';
 
 interface QuotationReaderProps {
   settings: SystemSettings;
@@ -16,6 +17,7 @@ interface ExtractedData {
   totalAmount: number | string;
   jobType: string;
   winRate: number | string;
+  status: string;
   id?: string;
   customerName?: string;
 }
@@ -77,6 +79,7 @@ export default function QuotationReader({ settings, accessToken }: QuotationRead
           totalAmount: data.totalAmount || '',
           jobType: data.jobType === 'CM' ? 'CM' : (data.jobType === 'PM' ? 'PM' : (data.jobType || 'PM')),
           winRate: 50,
+          status: 'กำลังดำเนินการ',
           id: new Date().getTime().toString()
         });
       } catch (err: any) {
@@ -101,6 +104,7 @@ export default function QuotationReader({ settings, accessToken }: QuotationRead
       totalAmount: '',
       jobType: 'PM',
       winRate: 50,
+      status: 'กำลังดำเนินการ',
       id: new Date().getTime().toString()
     });
   };
@@ -311,6 +315,22 @@ export default function QuotationReader({ settings, accessToken }: QuotationRead
                     onChange={(e) => handleDataChange('winRate', e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                    Status — ช่อง K (สถานะใบเสนอราคา)
+                  </label>
+                  <select
+                    value={extractedData.status}
+                    onChange={(e) => handleDataChange('status', e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    {QUOTATION_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="md:col-span-2">
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">Description (รายละเอียด)</label>
