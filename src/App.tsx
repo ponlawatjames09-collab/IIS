@@ -915,7 +915,7 @@ export default function App() {
               }`}
             >
               <ClipboardList className="w-4 h-4 shrink-0" />
-              <span>PM Service Tasks</span>
+              <span>PM Service Tasks (แผน PM)</span>
             </button>
 
             <button
