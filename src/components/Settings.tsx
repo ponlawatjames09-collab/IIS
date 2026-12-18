@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Database, Activity, Plus, Trash2, CheckCircle2, MessageSquare, AlertCircle, Save, FolderOpen, RefreshCw, User, Link2, Copy, Check, KeyRound, Code2, LogIn, LogOut } from 'lucide-react';
 import { SystemSettings } from '../types';
-import { createSpreadsheet, testSheetsConnection } from '../sheetsService';
+import { createSpreadsheet, testSheetsConnection, ensure2027MonthlySheetsAndHeaders } from '../sheetsService';
 import { createDriveFolder } from '../driveService';
 import { GOOGLE_APPS_SCRIPT_CODE, GOOGLE_APPS_SCRIPT_MANIFEST } from '../gasBridgeTemplate';
 import { BRIDGE_TOKEN_SENTINEL, pingGoogleBridge, setGoogleBridgeConfig } from '../googleBridgeClient';
@@ -53,6 +53,7 @@ export default function Settings({
   const [isTestingBridge, setIsTestingBridge] = useState(false);
 
   const [isCreatingSpreadsheet, setIsCreatingSpreadsheet] = useState(false);
+  const [isSettingUp2027, setIsSettingUp2027] = useState(false);
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [spreadsheetError, setSpreadsheetError] = useState<string | null>(null);
@@ -294,11 +295,35 @@ export default function Settings({
       try {
         await syncServerBridgeConfig({ spreadsheetId: newId });
       } catch {}
-      setSpreadsheetSuccess("Brand new Call Center Record / FR-SV-04; Rev.00 Spreadsheet successfully created in Google Drive with all 12 monthly sheets!");
+      setSpreadsheetSuccess("Brand new Call Center Record / FR-SV-04; Rev.00 Spreadsheet successfully created in Google Drive with monthly sheets (2026 & 2027) and full headers!");
     } catch (err: any) {
       setSpreadsheetError(`Failed to create spreadsheet: ${err.message || err}`);
     } finally {
       setIsCreatingSpreadsheet(false);
+    }
+  };
+
+  const handleSetup2027Sheets = async () => {
+    if (!settings.spreadsheetId) {
+      setSpreadsheetError("กรุณาระบุ Primary Spreadsheet ID ก่อนเตรียมตารางปี 2027");
+      return;
+    }
+    setIsSettingUp2027(true);
+    setSpreadsheetError(null);
+    setSpreadsheetSuccess(null);
+    try {
+      const res = await ensure2027MonthlySheetsAndHeaders(settings.spreadsheetId, effectiveToken, true);
+      if (res.created.length === 0 && res.headersUpdated.length === 0) {
+        setSpreadsheetSuccess("ตรวจสอบแล้ว: แผ่นงานปี 2027 (JAN2027–DEC2027) และหัวตารางครบ 51 คอลัมน์พร้อมใช้งานครบทุกเดือนแล้ว");
+      } else {
+        setSpreadsheetSuccess(
+          `เตรียมตารางปี 2027 เรียบร้อยแล้ว — สร้างแผ่นงานใหม่ ${res.created.length} เดือน, เพิ่ม/อัปเดตหัวตาราง ${res.headersUpdated.length} เดือน (JAN2027–DEC2027)`
+        );
+      }
+    } catch (err: any) {
+      setSpreadsheetError(`ไม่สามารถสร้างแผ่นงานปี 2027 ได้: ${err.message || err}`);
+    } finally {
+      setIsSettingUp2027(false);
     }
   };
 
@@ -801,6 +826,25 @@ export default function Settings({
                     <>
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>Create PDF Save Folder</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2 mt-2">
+                <button
+                  onClick={handleSetup2027Sheets}
+                  disabled={isSettingUp2027 || !settings.spreadsheetId}
+                  className="flex-1 flex items-center justify-center gap-1.5 border border-purple-200 bg-purple-50/70 hover:bg-purple-100/70 text-purple-800 px-3 py-2 rounded font-bold text-xs transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {isSettingUp2027 ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>กำลังสร้างตาราง JAN2027–DEC2027 & หัวตาราง...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Database className="w-3.5 h-3.5" />
+                      <span>เตรียมตารางปี 2027 (JAN2027–DEC2027) + หัวตาราง</span>
                     </>
                   )}
                 </button>

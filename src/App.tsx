@@ -3,7 +3,7 @@ import { User } from 'firebase/auth';
 import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle, PackageCheck, Download, Mail, ExternalLink } from 'lucide-react';
 import { initAuth, googleSignIn, handleSignOut, getAccessToken } from './firebase';
 import { ServiceJob, SystemSettings, CMStatusRecord } from './types';
-import { fetchMonthlyJobs, fetchYearlyJobs, appendJobToSheet, updateJobInSheet, generateNextJobNumber, ensureBillingContactHeadersAllMonths, MONTHS } from './sheetsService';
+import { fetchMonthlyJobs, fetchYearlyJobs, appendJobToSheet, updateJobInSheet, generateNextJobNumber, ensureBillingContactHeadersAllMonths, ensure2027MonthlySheetsAndHeaders, MONTHS_2026, MONTHS_2027 } from './sheetsService';
 import { BRIDGE_TOKEN_SENTINEL, isBridgeToken, setGoogleBridgeConfig } from './googleBridgeClient';
 
 // Import our modular components
@@ -410,7 +410,11 @@ export default function App() {
     if (isStandaloneIrrsReturn) return;
     if (effectiveToken && settings.spreadsheetId) {
       ensureBillingContactHeadersAllMonths(settings.spreadsheetId, effectiveToken);
-      loadYearlyJobs();
+      ensure2027MonthlySheetsAndHeaders(settings.spreadsheetId, effectiveToken)
+        .catch((err) => console.warn('Auto 2027 sheet provision warning:', err))
+        .finally(() => {
+          loadYearlyJobs();
+        });
     } else {
       setYearlyJobs([]);
     }
@@ -451,8 +455,9 @@ export default function App() {
     setFetchError(null);
     try {
       let fetched: ServiceJob[] = [];
-      if (activeMonthYear === 'YEARLY2026') {
-        fetched = await fetchYearlyJobs(settings.spreadsheetId, effectiveToken);
+      if (activeMonthYear.startsWith('YEARLY')) {
+        const targetYear = activeMonthYear.replace('YEARLY', '');
+        fetched = await fetchYearlyJobs(settings.spreadsheetId, effectiveToken, targetYear || undefined);
       } else {
         fetched = await fetchMonthlyJobs(settings.spreadsheetId, activeMonthYear, effectiveToken);
       }
@@ -1090,10 +1095,18 @@ export default function App() {
                   onChange={(e) => setActiveMonthYear(e.target.value)}
                   className="bg-slate-100 border border-slate-300 hover:bg-slate-200 text-slate-800 font-bold text-xs py-1 px-2 rounded cursor-pointer transition-all focus:outline-none min-h-[32px]"
                 >
-                  <option value="YEARLY2026">Overview (2026)</option>
-                  {MONTHS.map(m => (
-                    <option key={m} value={m}>{m}</option>
-                  ))}
+                  <optgroup label="ปี 2026">
+                    <option value="YEARLY2026">Overview (2026)</option>
+                    {MONTHS_2026.map(m => (
+                      <option key={m} value={m}>{m}</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="ปี 2027">
+                    <option value="YEARLY2027">Overview (2027)</option>
+                    {MONTHS_2027.map(m => (
+                      <option key={m} value={m}>{m}</option>
+                    ))}
+                  </optgroup>
                 </select>
               </div>
 

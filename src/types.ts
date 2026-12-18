@@ -119,6 +119,69 @@ export interface PMFleetSheetStat {
   expiredMachines: number;
 }
 
+export type PMFleetLifecycleStatus =
+  | 'active_warranty'
+  | 'warranty_to_contract_active'
+  | 'warranty_to_contract_expired'
+  | 'warranty_not_renewed'
+  | 'direct_contract_active'
+  | 'direct_contract_expired';
+
+export interface PMFleetMachineDetail {
+  sn: string;
+  normSn: string;
+  hospitalName: string;
+  model: string;
+  category: 'C-Arm' | 'Ultrasound';
+  region: string;
+  lifecycleStatus: PMFleetLifecycleStatus;
+  inWarrantySheet: boolean;
+  inContractSheet: boolean;
+  hasActiveWarranty: boolean;
+  hasActiveContract: boolean;
+  lastWarrantyPmLabel?: string;
+  lastContractPmLabel?: string;
+  lastActivePmLabel?: string;
+  monthsUntilExpiry: number | null;
+  warrantyExpiryText?: string;
+  warrantyTypeText?: string;
+  paymentConditionText?: string;
+}
+
+export interface PMFleetConversionBreakdown {
+  warrantyOriginTotal: number;
+  stillInWarranty: number;
+  warrantyEndedTotal: number;
+  convertedToContract: number;
+  convertedActiveContract: number;
+  convertedExpiredContract: number;
+  notRenewed: number;
+  conversionRatePct: number;
+  directContractTotal: number;
+  directContractActive: number;
+  directContractExpired: number;
+}
+
+export interface PMFleetRegionStat {
+  region: string;
+  total: number;
+  active: number;
+  warrantyEnded: number;
+  convertedToContract: number;
+  notRenewed: number;
+  conversionRatePct: number;
+}
+
+export interface PMFleetModelStat {
+  model: string;
+  category: 'C-Arm' | 'Ultrasound';
+  total: number;
+  active: number;
+  convertedToContract: number;
+  notRenewed: number;
+  conversionRatePct: number;
+}
+
 export interface PMFleetSummary {
   asOfLabel: string;
   totalMachines: number;
@@ -137,6 +200,21 @@ export interface PMFleetSummary {
   expiredCArm: number;
   expiredUltrasound: number;
   bySheet: PMFleetSheetStat[];
+  totalRowsScanned: number;
+  deduplicatedRowsCount: number;
+  missingSnRowsCount: number;
+  conversion: {
+    all: PMFleetConversionBreakdown;
+    cArm: PMFleetConversionBreakdown;
+    ultrasound: PMFleetConversionBreakdown;
+  };
+  upcomingExpiry: {
+    within3Months: { total: number; warranty: number; contract: number; cArm: number; ultrasound: number };
+    within4To6Months: { total: number; warranty: number; contract: number; cArm: number; ultrasound: number };
+  };
+  byRegion: PMFleetRegionStat[];
+  topModels: PMFleetModelStat[];
+  machines: PMFleetMachineDetail[];
 }
 
 

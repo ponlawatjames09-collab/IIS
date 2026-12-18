@@ -1,7 +1,7 @@
 import { ServiceJob } from './types';
 import { callGoogleBridge, shouldUseBridge } from './googleBridgeClient';
 
-const HEADERS = [
+export const HEADERS = [
   "Job Number", "Call Date", "Job Status", "PM Cycle", "Job Type", 
   "Hospital Name", "Department", "Equipment Name", "Serial Number", "Equipment Type", 
   "Problem Description", "Safety Q1", "Safety Q2", "Customer Name", "Customer Phone", 
@@ -9,10 +9,18 @@ const HEADERS = [
   "Document Status", "Revenue", "Cost", "Product", "Is Repair", "Is Complain", "Spare Parts", "Spare Part Serial/12NC", "Spare Part Description", "Spare Part Remark", "Billing Status", "Engineer 2", "Engineer 3", "Engineer 4", "Spare Parts 2", "Spare Part 2 Serial/12NC", "Spare Part 2 Description", "Spare Part 2 Remark", "Travel Time Start", "Travel Time Stop", "Process Time Start", "Process Time Stop", "Process Description", "Spare Parts 3", "Invoice", "เลขที่สัญญา", "ชื่อเจ้าหน้าที่วางบิล", "เบอร์โทร", "Spare Part 3 Serial/12NC", "Spare Part 3 Description", "Spare Part 3 Remark"
 ];
 
-export const MONTHS = [
+export const MONTHS_2026 = [
   "JAN2026", "FEB2026", "MAR2026", "APR2026", "MAY2026", "JUN2026",
   "JUL2026", "AUG2026", "SEP2026", "OCT2026", "NOV2026", "DEC2026"
 ];
+
+export const MONTHS_2027 = [
+  "JAN2027", "FEB2027", "MAR2027", "APR2027", "MAY2027", "JUN2027",
+  "JUL2027", "AUG2027", "SEP2027", "OCT2027", "NOV2027", "DEC2027"
+];
+
+export const MONTHS = MONTHS_2026;
+export const ALL_MONTHS = [...MONTHS_2026, ...MONTHS_2027];
 
 // ==========================================================
 // Dual-Mode Google Sheets Transport + Cache + Quota Retry
@@ -178,7 +186,7 @@ const sheetsCreateSpreadsheet = async (
     body: JSON.stringify({
       valueInputOption: 'RAW',
       data: sheetTitles.map(m => ({
-        range: `${m}!A1:BC1`,
+        range: `${m}!A1:AY1`,
         values: [headers]
       }))
     })
@@ -598,10 +606,10 @@ export const mapJobToRow = (job: ServiceJob): any[] => {
 };
 
 /**
- * Creates a brand new Spreadsheet in Google Drive with monthly tabs and standard headers.
+ * Creates a brand new Spreadsheet in Google Drive with monthly tabs (2026 & 2027) and standard headers.
  */
 export const createSpreadsheet = async (accessToken: string): Promise<string> => {
-  return await sheetsCreateSpreadsheet("Call Center Record / FR-SV-04; Rev.00", MONTHS, HEADERS, accessToken);
+  return await sheetsCreateSpreadsheet("Call Center Record / FR-SV-04; Rev.00", ALL_MONTHS, HEADERS, accessToken);
 };
 
 /**
@@ -620,14 +628,21 @@ export const testSheetsConnection = async (
 
 export const fetchYearlyJobs = async (
   spreadsheetId: string,
-  accessToken: string
+  accessToken: string,
+  yearFilter?: string
 ): Promise<ServiceJob[]> => {
   const metaData = await sheetsGetMeta(spreadsheetId, accessToken);
   const existingSheetTitles = (metaData.sheets || []).map((s: any) => s.properties.title);
 
-  const validMonths = existingSheetTitles.filter((title: string) =>
-    MONTHS.includes(title) || /^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{4}$/i.test(String(title || '').trim())
-  );
+  const validMonths = existingSheetTitles.filter((title: string) => {
+    const clean = String(title || '').trim();
+    const isMonthly = ALL_MONTHS.includes(clean) || /^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{4}$/i.test(clean);
+    if (!isMonthly) return false;
+    if (yearFilter) {
+      return clean.endsWith(yearFilter);
+    }
+    return true;
+  });
   if (validMonths.length === 0) return [];
 
   const ranges = validMonths.map(m => `${m}!A2:BC`);
@@ -649,7 +664,7 @@ export const fetchYearlyJobs = async (
  */
 export const fetchMonthlyJobs = async (
   spreadsheetId: string, 
-  monthYear: string, // e.g. "JAN2026"
+  monthYear: string, // e.g. "JAN2026" or "JAN2027"
   accessToken: string
 ): Promise<ServiceJob[]> => {
   const res = await sheetsGetValues(spreadsheetId, `${monthYear}!A2:BC`, accessToken);
@@ -666,10 +681,134 @@ export const fetchMonthlyJobs = async (
 };
 
 const syncedBillingHeadersSpreadsheets = new Set<string>();
+const inFlightYearProvision = new Map<string, Promise<{ created: string[]; headersUpdated: string[]; totalMonths: number }>>();
+
+/**
+ * Ensures monthly tabs (e.g. JAN2027-DEC2027) exist in the Call Center Record spreadsheet
+ * and that all 51 standard headers (A1:AY1) are populated cleanly.
+ */
+export const ensureYearMonthlySheetsAndHeaders = async (
+  spreadsheetId: string,
+  year: string | number,
+  accessToken: string,
+  forceCheck = false
+): Promise<{ created: string[]; headersUpdated: string[]; totalMonths: number }> => {
+  const targetYear = String(year).trim();
+  const targetMonths = [
+    'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
+    'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'
+  ].map(m => `${m}${targetYear}`);
+
+  const storageKey = `sheets_provisioned_${targetYear}_${spreadsheetId}`;
+  if (!forceCheck) {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem(storageKey) === 'true') {
+        return { created: [], headersUpdated: [], totalMonths: targetMonths.length };
+      }
+    } catch {}
+  }
+
+  const lockKey = `${spreadsheetId}:${targetYear}:${forceCheck ? 'force' : 'auto'}`;
+  const existingTask = inFlightYearProvision.get(lockKey);
+  if (existingTask) return existingTask;
+
+  const task = (async () => {
+    const created: string[] = [];
+    const headersUpdated: string[] = [];
+
+    if (forceCheck) {
+      invalidateSpreadsheetCache(spreadsheetId);
+    }
+
+    const metaData = await sheetsGetMeta(spreadsheetId, accessToken);
+    const existingSet = new Set(
+      (metaData.sheets || []).map((s: any) => String(s.properties?.title || '').trim())
+    );
+
+    const missingMonths = targetMonths.filter(m => !existingSet.has(m));
+    const existingTargetMonths = targetMonths.filter(m => existingSet.has(m));
+
+    // Create missing monthly sheets and set full A1:AY1 headers
+    for (const monthTitle of missingMonths) {
+      const addRes = await sheetsAddSheet(spreadsheetId, monthTitle, accessToken);
+      if (!addRes.ok) {
+        const errMsg = String(addRes.error || '').toLowerCase();
+        if (!errMsg.includes('already exists')) {
+          throw new Error(`ไม่สามารถสร้างแผ่นงาน ${monthTitle} ได้: ${addRes.error || `HTTP ${addRes.status}`}`);
+        }
+      } else {
+        created.push(monthTitle);
+      }
+
+      const hdrRes = await sheetsUpdateValues(spreadsheetId, `${monthTitle}!A1:AY1`, [HEADERS], accessToken);
+      if (!hdrRes.ok) {
+        throw new Error(`ไม่สามารถเพิ่มหัวตารางในแผ่นงาน ${monthTitle} ได้: ${hdrRes.error || `HTTP ${hdrRes.status}`}`);
+      }
+      headersUpdated.push(monthTitle);
+    }
+
+    // Verify headers on any already-existing target months
+    if (existingTargetMonths.length > 0) {
+      const ranges = existingTargetMonths.map(m => `${m}!A1:AY1`);
+      const batch = await sheetsBatchGetValues(spreadsheetId, ranges, accessToken);
+      const valueRanges = batch.valueRanges || [];
+
+      for (let idx = 0; idx < existingTargetMonths.length; idx++) {
+        const monthTitle = existingTargetMonths[idx];
+        const row1 = valueRanges[idx]?.values?.[0] || [];
+        const firstCol = String(row1[0] || '').trim();
+        const atCol = String(row1[45] || '').trim();
+        const auCol = String(row1[46] || '').trim();
+        const avCol = String(row1[47] || '').trim();
+
+        if (!firstCol || row1.length < HEADERS.length || atCol !== HEADERS[45] || auCol !== HEADERS[46] || avCol !== HEADERS[47]) {
+          // If row 1 has no standard Job Number header, write all 51 headers cleanly
+          if (!firstCol || row1.length < 44) {
+            const upd = await sheetsUpdateValues(spreadsheetId, `${monthTitle}!A1:AY1`, [HEADERS], accessToken);
+            if (upd.ok) headersUpdated.push(monthTitle);
+          } else {
+            // Preserve existing A..AS headers while filling AT..AY
+            const updAtAv = await sheetsUpdateValues(
+              spreadsheetId,
+              `${monthTitle}!AT1:AY1`,
+              [HEADERS.slice(45, 51)],
+              accessToken
+            );
+            if (updAtAv.ok) headersUpdated.push(monthTitle);
+          }
+        }
+      }
+    }
+
+    invalidateSpreadsheetCache(spreadsheetId);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(storageKey, 'true');
+      }
+    } catch {}
+
+    return { created, headersUpdated, totalMonths: targetMonths.length };
+  })();
+
+  inFlightYearProvision.set(lockKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightYearProvision.delete(lockKey);
+  }
+};
+
+export const ensure2027MonthlySheetsAndHeaders = async (
+  spreadsheetId: string,
+  accessToken: string,
+  forceCheck = false
+): Promise<{ created: string[]; headersUpdated: string[]; totalMonths: number }> => {
+  return ensureYearMonthlySheetsAndHeaders(spreadsheetId, '2027', accessToken, forceCheck);
+};
 
 /**
  * Ensures columns AT (เลขที่สัญญา), AU (ชื่อเจ้าหน้าที่วางบิล), and AV (เบอร์โทร)
- * headers exist across all existing monthly tabs (JAN2026-DEC2026) in the spreadsheet.
+ * headers exist across all existing monthly tabs (JAN2026-DEC2026 and JAN2027-DEC2027) in the spreadsheet.
  */
 export const ensureBillingContactHeadersAllMonths = async (
   spreadsheetId: string,
@@ -684,7 +823,7 @@ export const ensureBillingContactHeadersAllMonths = async (
       (metaData.sheets || []).map((s: any) => String(s.properties?.title || '').trim())
     );
 
-    const targetMonths = MONTHS.filter(m => existingTitles.has(m));
+    const targetMonths = ALL_MONTHS.filter(m => existingTitles.has(m));
     if (targetMonths.length === 0) {
       syncedBillingHeadersSpreadsheets.add(spreadsheetId);
       return;
@@ -747,7 +886,7 @@ export const appendJobToSheet = async (
 
   if (!res.ok && (res.status === 400 || res.status === 404)) {
     await sheetsAddSheet(spreadsheetId, monthYear, accessToken);
-    await sheetsUpdateValues(spreadsheetId, `${monthYear}!A1:BC1`, [HEADERS], accessToken);
+    await sheetsUpdateValues(spreadsheetId, `${monthYear}!A1:AY1`, [HEADERS], accessToken);
     res = await sheetsAppendValues(spreadsheetId, `${monthYear}!A1`, [rowValues], accessToken);
   }
 
@@ -1052,19 +1191,44 @@ export const fetchPMFleetAndScheduleRecords = async (
   const now = new Date();
   const currentYearNum = now.getFullYear();
   const currentMonthIdx = now.getMonth();
+  const currentMonthKey = currentYearNum * 12 + currentMonthIdx;
   const asOfMonthLabel = now.toLocaleString('en-US', { month: 'short' });
   const asOfLabel = `${asOfMonthLabel} ${currentYearNum}+`;
+
+  const formatMonthKeyLabel = (key: number): string | undefined => {
+    if (key < 0) return undefined;
+    const y = Math.floor(key / 12);
+    const m = key % 12;
+    const mLabel = PM_FLEET_MONTH_ORDER[m];
+    if (!mLabel) return undefined;
+    return `${mLabel.charAt(0).toUpperCase() + mLabel.slice(1)} ${y}`;
+  };
 
   const allRecords: import('./types').PMScheduleItem[] = [];
   const bySheet: import('./types').PMFleetSheetStat[] = [];
 
   interface MachineAggregate {
     category: 'C-Arm' | 'Ultrasound';
+    sn: string;
+    normSn: string;
+    hospitalName: string;
+    model: string;
+    region: string;
+    inWarrantySheet: boolean;
+    inContractSheet: boolean;
     hasActivePM: boolean;
     hasActiveWarranty: boolean;
     hasActiveContract: boolean;
+    maxWarrantyPmKey: number;
+    maxContractPmKey: number;
+    maxActivePmKey: number;
+    warrantyExpiryText: string;
+    warrantyTypeText: string;
+    paymentConditionText: string;
   }
   const uniqueMachines = new Map<string, MachineAggregate>();
+  let totalRowsScanned = 0;
+  let missingSnRowsCount = 0;
 
   let sheetResponses: Array<{ sheet: string; res: ValuesResponse }> = [];
   try {
@@ -1202,15 +1366,15 @@ export const fetchPMFleetAndScheduleRecords = async (
       const row = rows[i];
       if (!row || row.length === 0) continue;
 
-      const hospitalName = row[hospitalCol] ? String(row[hospitalCol]) : '';
-      const trimmedHospLower = hospitalName.trim().toLowerCase();
+      const hospitalName = row[hospitalCol] ? String(row[hospitalCol]).trim() : '';
+      const trimmedHospLower = hospitalName.toLowerCase();
       if (!trimmedHospLower || trimmedHospLower === "hospital name" || trimmedHospLower === "hospital") continue;
 
       const sn = row[snCol] ? String(row[snCol]).trim() : '';
-      const model = row[modelCol] ? String(row[modelCol]) : '';
-      let region = regionCol !== -1 && row[regionCol] ? String(row[regionCol]) : '';
+      const model = row[modelCol] ? String(row[modelCol]).trim() : '';
+      let region = regionCol !== -1 && row[regionCol] ? String(row[regionCol]).trim() : '';
 
-      const normRegion = region.toLowerCase().trim();
+      const normRegion = region.toLowerCase();
       if (normRegion.includes('central')) region = 'Central';
       else if (normRegion.includes('north') && !normRegion.includes('east')) region = 'North';
       else if (normRegion.includes('south')) region = 'South';
@@ -1218,10 +1382,10 @@ export const fetchPMFleetAndScheduleRecords = async (
       else if (normRegion.includes('west')) region = 'Western';
       else if (normRegion.includes('northeast')) region = 'Northeastern';
 
-      const warrantyType = row[warrantyCol] ? String(row[warrantyCol]) : '';
-      const paymentCondition = row[paymentCol] ? String(row[paymentCol]) : '';
-      const warrantyPeriod = row[warrantyPeriodCol] ? String(row[warrantyPeriodCol]) : '';
-      const warrantyExpiry = row[warrantyExpiryCol] ? String(row[warrantyExpiryCol]) : '';
+      const warrantyType = row[warrantyCol] ? String(row[warrantyCol]).trim() : '';
+      const paymentCondition = row[paymentCol] ? String(row[paymentCol]).trim() : '';
+      const warrantyPeriod = row[warrantyPeriodCol] ? String(row[warrantyPeriodCol]).trim() : '';
+      const warrantyExpiry = row[warrantyExpiryCol] ? String(row[warrantyExpiryCol]).trim() : '';
 
       let pmTimesTotal = "";
       for (let c = row.length - 1; c >= monthStartCol; c--) {
@@ -1233,6 +1397,7 @@ export const fetchPMFleetAndScheduleRecords = async (
       }
 
       let rowHasActiveFuturePM = false;
+      let rowMaxPmKey = -1;
 
       for (let col = monthStartCol; col < row.length; col++) {
         const iteration = row[col] ? String(row[col]).trim() : '';
@@ -1240,6 +1405,11 @@ export const fetchPMFleetAndScheduleRecords = async (
           let year = colYearMap[col] || '';
           const colYearNum = colYearNumMap[col] || 0;
           const colMIdx = colMonthIdxMap[col] ?? -1;
+
+          if (colYearNum > 0 && colMIdx >= 0) {
+            const pmKey = colYearNum * 12 + colMIdx;
+            if (pmKey > rowMaxPmKey) rowMaxPmKey = pmKey;
+          }
 
           if (colYearNum > currentYearNum || (colYearNum === currentYearNum && colMIdx >= currentMonthIdx)) {
             rowHasActiveFuturePM = true;
@@ -1286,24 +1456,67 @@ export const fetchPMFleetAndScheduleRecords = async (
       }
 
       sheetTotalMachines++;
+      totalRowsScanned++;
       if (rowHasActiveFuturePM) sheetActiveMachines++;
 
-      const normSn = sn.replace(/\s+/g, '').toLowerCase();
+      const normSn = sn
+        .replace(/^(s\/n|sn)\s*[:：\-]?\s*/i, '')
+        .replace(/\s+/g, '')
+        .toLowerCase();
       const hasValidSn = normSn.length >= 3 && normSn !== 'n/a' && normSn !== 'na' && normSn !== 'none' && normSn !== '-';
+      if (!hasValidSn) missingSnRowsCount++;
       const machineKey = hasValidSn ? `${sheetCategory}::${normSn}` : `${sheet}::row::${i}`;
 
       const existing = uniqueMachines.get(machineKey);
       if (!existing) {
         uniqueMachines.set(machineKey, {
           category: sheetCategory,
+          sn: sn || '-',
+          normSn: hasValidSn ? normSn : '',
+          hospitalName,
+          model,
+          region: region || 'ไม่ระบุภาค',
+          inWarrantySheet: sheetPlanGroup === 'Warranty',
+          inContractSheet: sheetPlanGroup === 'Contract',
           hasActivePM: rowHasActiveFuturePM,
           hasActiveWarranty: sheetPlanGroup === 'Warranty' && rowHasActiveFuturePM,
           hasActiveContract: sheetPlanGroup === 'Contract' && rowHasActiveFuturePM,
+          maxWarrantyPmKey: sheetPlanGroup === 'Warranty' ? rowMaxPmKey : -1,
+          maxContractPmKey: sheetPlanGroup === 'Contract' ? rowMaxPmKey : -1,
+          maxActivePmKey: rowHasActiveFuturePM ? rowMaxPmKey : -1,
+          warrantyExpiryText: warrantyExpiry,
+          warrantyTypeText: warrantyType,
+          paymentConditionText: paymentCondition,
         });
       } else {
-        if (rowHasActiveFuturePM) existing.hasActivePM = true;
-        if (sheetPlanGroup === 'Warranty' && rowHasActiveFuturePM) existing.hasActiveWarranty = true;
-        if (sheetPlanGroup === 'Contract' && rowHasActiveFuturePM) existing.hasActiveContract = true;
+        if (sheetPlanGroup === 'Warranty') {
+          existing.inWarrantySheet = true;
+          if (rowMaxPmKey > existing.maxWarrantyPmKey) existing.maxWarrantyPmKey = rowMaxPmKey;
+          if (rowHasActiveFuturePM) existing.hasActiveWarranty = true;
+        }
+        if (sheetPlanGroup === 'Contract') {
+          existing.inContractSheet = true;
+          if (rowMaxPmKey > existing.maxContractPmKey) existing.maxContractPmKey = rowMaxPmKey;
+          if (rowHasActiveFuturePM) existing.hasActiveContract = true;
+          // Prefer Contract sheet's metadata as latest status when transitioning from Warranty
+          if (hospitalName) existing.hospitalName = hospitalName;
+          if (model) existing.model = model;
+          if (region) existing.region = region;
+          if (warrantyType) existing.warrantyTypeText = warrantyType;
+          if (paymentCondition) existing.paymentConditionText = paymentCondition;
+          if (warrantyExpiry) existing.warrantyExpiryText = warrantyExpiry;
+        }
+        if (rowHasActiveFuturePM) {
+          existing.hasActivePM = true;
+          if (rowMaxPmKey > existing.maxActivePmKey) existing.maxActivePmKey = rowMaxPmKey;
+        }
+        if (!existing.sn || existing.sn === '-') existing.sn = sn || '-';
+        if (!existing.hospitalName && hospitalName) existing.hospitalName = hospitalName;
+        if (!existing.model && model) existing.model = model;
+        if ((existing.region === 'ไม่ระบุภาค' || !existing.region) && region) existing.region = region;
+        if (!existing.warrantyExpiryText && warrantyExpiry) existing.warrantyExpiryText = warrantyExpiry;
+        if (!existing.warrantyTypeText && warrantyType) existing.warrantyTypeText = warrantyType;
+        if (!existing.paymentConditionText && paymentCondition) existing.paymentConditionText = paymentCondition;
       }
     }
 
@@ -1326,8 +1539,54 @@ export const fetchPMFleetAndScheduleRecords = async (
   let activeContractCArm = 0;
   let activeContractUltrasound = 0;
 
+  const createEmptyConversion = (): import('./types').PMFleetConversionBreakdown => ({
+    warrantyOriginTotal: 0,
+    stillInWarranty: 0,
+    warrantyEndedTotal: 0,
+    convertedToContract: 0,
+    convertedActiveContract: 0,
+    convertedExpiredContract: 0,
+    notRenewed: 0,
+    conversionRatePct: 0,
+    directContractTotal: 0,
+    directContractActive: 0,
+    directContractExpired: 0,
+  });
+
+  const convAll = createEmptyConversion();
+  const convCArm = createEmptyConversion();
+  const convUS = createEmptyConversion();
+
+  const upcomingExpiry = {
+    within3Months: { total: 0, warranty: 0, contract: 0, cArm: 0, ultrasound: 0 },
+    within4To6Months: { total: 0, warranty: 0, contract: 0, cArm: 0, ultrasound: 0 },
+  };
+
+  const regionMap = new Map<string, {
+    region: string;
+    total: number;
+    active: number;
+    warrantyEnded: number;
+    convertedToContract: number;
+    notRenewed: number;
+  }>();
+
+  const modelMap = new Map<string, {
+    model: string;
+    category: 'C-Arm' | 'Ultrasound';
+    total: number;
+    active: number;
+    convertedToContract: number;
+    notRenewed: number;
+  }>();
+
+  const machines: import('./types').PMFleetMachineDetail[] = [];
+
   uniqueMachines.forEach((m) => {
-    if (m.category === 'C-Arm') {
+    const isCArm = m.category === 'C-Arm';
+    const targetConv = isCArm ? convCArm : convUS;
+
+    if (isCArm) {
       totalCArm++;
       if (m.hasActivePM) {
         activeCArm++;
@@ -1342,7 +1601,174 @@ export const fetchPMFleetAndScheduleRecords = async (
         else if (m.hasActiveWarranty) activeWarrantyUltrasound++;
       }
     }
+
+    let lifecycleStatus: import('./types').PMFleetLifecycleStatus;
+    if (m.inWarrantySheet) {
+      convAll.warrantyOriginTotal++;
+      targetConv.warrantyOriginTotal++;
+
+      if (m.hasActiveWarranty && !m.hasActiveContract) {
+        lifecycleStatus = 'active_warranty';
+        convAll.stillInWarranty++;
+        targetConv.stillInWarranty++;
+      } else {
+        convAll.warrantyEndedTotal++;
+        targetConv.warrantyEndedTotal++;
+
+        if (m.inContractSheet) {
+          convAll.convertedToContract++;
+          targetConv.convertedToContract++;
+          if (m.hasActiveContract) {
+            lifecycleStatus = 'warranty_to_contract_active';
+            convAll.convertedActiveContract++;
+            targetConv.convertedActiveContract++;
+          } else {
+            lifecycleStatus = 'warranty_to_contract_expired';
+            convAll.convertedExpiredContract++;
+            targetConv.convertedExpiredContract++;
+          }
+        } else {
+          lifecycleStatus = 'warranty_not_renewed';
+          convAll.notRenewed++;
+          targetConv.notRenewed++;
+        }
+      }
+    } else {
+      convAll.directContractTotal++;
+      targetConv.directContractTotal++;
+      if (m.hasActiveContract) {
+        lifecycleStatus = 'direct_contract_active';
+        convAll.directContractActive++;
+        targetConv.directContractActive++;
+      } else {
+        lifecycleStatus = 'direct_contract_expired';
+        convAll.directContractExpired++;
+        targetConv.directContractExpired++;
+      }
+    }
+
+    const relevantMaxKey = m.hasActivePM
+      ? (m.hasActiveContract && m.maxContractPmKey >= 0 ? m.maxContractPmKey : m.maxActivePmKey)
+      : Math.max(m.maxContractPmKey, m.maxWarrantyPmKey);
+    const monthsUntilExpiry = relevantMaxKey >= 0 ? relevantMaxKey - currentMonthKey : null;
+
+    if (m.hasActivePM && monthsUntilExpiry !== null && monthsUntilExpiry >= 0) {
+      if (monthsUntilExpiry <= 2) {
+        upcomingExpiry.within3Months.total++;
+        if (m.hasActiveContract) upcomingExpiry.within3Months.contract++;
+        else upcomingExpiry.within3Months.warranty++;
+        if (isCArm) upcomingExpiry.within3Months.cArm++;
+        else upcomingExpiry.within3Months.ultrasound++;
+      } else if (monthsUntilExpiry <= 5) {
+        upcomingExpiry.within4To6Months.total++;
+        if (m.hasActiveContract) upcomingExpiry.within4To6Months.contract++;
+        else upcomingExpiry.within4To6Months.warranty++;
+        if (isCArm) upcomingExpiry.within4To6Months.cArm++;
+        else upcomingExpiry.within4To6Months.ultrasound++;
+      }
+    }
+
+    // Region stats
+    const regKey = m.region || 'ไม่ระบุภาค';
+    if (!regionMap.has(regKey)) {
+      regionMap.set(regKey, {
+        region: regKey,
+        total: 0,
+        active: 0,
+        warrantyEnded: 0,
+        convertedToContract: 0,
+        notRenewed: 0,
+      });
+    }
+    const regStat = regionMap.get(regKey)!;
+    regStat.total++;
+    if (m.hasActivePM) regStat.active++;
+    if (
+      lifecycleStatus === 'warranty_to_contract_active' ||
+      lifecycleStatus === 'warranty_to_contract_expired'
+    ) {
+      regStat.warrantyEnded++;
+      regStat.convertedToContract++;
+    } else if (lifecycleStatus === 'warranty_not_renewed') {
+      regStat.warrantyEnded++;
+      regStat.notRenewed++;
+    }
+
+    // Model stats
+    const cleanModel = m.model ? m.model.trim() : 'ไม่ระบุรุ่น';
+    const modelKey = `${m.category}::${cleanModel.toLowerCase()}`;
+    if (!modelMap.has(modelKey)) {
+      modelMap.set(modelKey, {
+        model: cleanModel,
+        category: m.category,
+        total: 0,
+        active: 0,
+        convertedToContract: 0,
+        notRenewed: 0,
+      });
+    }
+    const mStat = modelMap.get(modelKey)!;
+    mStat.total++;
+    if (m.hasActivePM) mStat.active++;
+    if (
+      lifecycleStatus === 'warranty_to_contract_active' ||
+      lifecycleStatus === 'warranty_to_contract_expired'
+    ) {
+      mStat.convertedToContract++;
+    } else if (lifecycleStatus === 'warranty_not_renewed') {
+      mStat.notRenewed++;
+    }
+
+    machines.push({
+      sn: m.sn,
+      normSn: m.normSn,
+      hospitalName: m.hospitalName,
+      model: cleanModel,
+      category: m.category,
+      region: regKey,
+      lifecycleStatus,
+      inWarrantySheet: m.inWarrantySheet,
+      inContractSheet: m.inContractSheet,
+      hasActiveWarranty: m.hasActiveWarranty,
+      hasActiveContract: m.hasActiveContract,
+      lastWarrantyPmLabel: formatMonthKeyLabel(m.maxWarrantyPmKey),
+      lastContractPmLabel: formatMonthKeyLabel(m.maxContractPmKey),
+      lastActivePmLabel: formatMonthKeyLabel(m.maxActivePmKey),
+      monthsUntilExpiry,
+      warrantyExpiryText: m.warrantyExpiryText || undefined,
+      warrantyTypeText: m.warrantyTypeText || undefined,
+      paymentConditionText: m.paymentConditionText || undefined,
+    });
   });
+
+  const finalizeRate = (c: import('./types').PMFleetConversionBreakdown) => {
+    c.conversionRatePct = c.warrantyEndedTotal > 0
+      ? Math.round((c.convertedToContract / c.warrantyEndedTotal) * 1000) / 10
+      : 0;
+  };
+  finalizeRate(convAll);
+  finalizeRate(convCArm);
+  finalizeRate(convUS);
+
+  const byRegion: import('./types').PMFleetRegionStat[] = Array.from(regionMap.values())
+    .map(r => ({
+      ...r,
+      conversionRatePct: r.warrantyEnded > 0
+        ? Math.round((r.convertedToContract / r.warrantyEnded) * 1000) / 10
+        : 0,
+    }))
+    .sort((a, b) => b.total - a.total);
+
+  const topModels: import('./types').PMFleetModelStat[] = Array.from(modelMap.values())
+    .map(m => {
+      const ended = m.convertedToContract + m.notRenewed;
+      return {
+        ...m,
+        conversionRatePct: ended > 0 ? Math.round((m.convertedToContract / ended) * 1000) / 10 : 0,
+      };
+    })
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 10);
 
   const totalMachines = totalCArm + totalUltrasound;
   const activeTotal = activeCArm + activeUltrasound;
@@ -1369,7 +1795,19 @@ export const fetchPMFleetAndScheduleRecords = async (
       expiredTotal,
       expiredCArm,
       expiredUltrasound,
-      bySheet
+      bySheet,
+      totalRowsScanned,
+      deduplicatedRowsCount: Math.max(0, totalRowsScanned - totalMachines),
+      missingSnRowsCount,
+      conversion: {
+        all: convAll,
+        cArm: convCArm,
+        ultrasound: convUS,
+      },
+      upcomingExpiry,
+      byRegion,
+      topModels,
+      machines,
     }
   };
 };

@@ -1,9 +1,9 @@
 import * as XLSX from "xlsx";
 import React, { useMemo, useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, ComposedChart } from 'recharts';
-import { ServiceJob, SystemSettings, CMStatusRecord, PMScheduleItem, PMFleetSummary } from '../types';
-import { fetchCMStatusRecords, fetchPMFleetAndScheduleRecords, fetchCMOnCallRecords, fetchQuotations, QuotationRecord, normalizeQuotationStatus, extractQuotationMonthYear } from '../sheetsService';
-import { TrendingUp, Users, DollarSign, CheckCircle2, ShieldCheck, AlertTriangle, Briefcase, Clock, Activity, AlertCircle, Wrench, Package, Building2, CalendarDays, Download, Layers, ArrowRight, FileText, XCircle } from 'lucide-react';
+import { ServiceJob, SystemSettings, CMStatusRecord, PMScheduleItem, PMFleetSummary, PMFleetLifecycleStatus, PMFleetMachineDetail } from '../types';
+import { fetchCMStatusRecords, fetchPMFleetAndScheduleRecords, fetchCMOnCallRecords, fetchQuotations, QuotationRecord, normalizeQuotationStatus, extractQuotationMonthYear, MONTHS_2026, MONTHS_2027 } from '../sheetsService';
+import { TrendingUp, Users, DollarSign, CheckCircle2, ShieldCheck, AlertTriangle, Briefcase, Clock, Activity, AlertCircle, Wrench, Package, Building2, CalendarDays, Download, Layers, ArrowRight, FileText, XCircle, Search, ChevronDown, ChevronUp } from 'lucide-react';
 
 interface DashboardProps {
   jobs: ServiceJob[];
@@ -22,6 +22,12 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
   const [pmFleetSummary, setPmFleetSummary] = useState<PMFleetSummary | null>(null);
   const [quotations, setQuotations] = useState<QuotationRecord[]>([]);
   const [isLoadingExternal, setIsLoadingExternal] = useState(false);
+  const [fleetInsightView, setFleetInsightView] = useState<'region' | 'model'>('region');
+  const [fleetDrilldownOpen, setFleetDrilldownOpen] = useState(false);
+  const [fleetListFilter, setFleetListFilter] = useState<'warrantyEnded' | 'converted' | 'notRenewed' | 'expiringSoon' | 'uncontractedCM' | 'all'>('notRenewed');
+  const [fleetCategoryFilter, setFleetCategoryFilter] = useState<'All' | 'C-Arm' | 'Ultrasound'>('All');
+  const [fleetSearchQuery, setFleetSearchQuery] = useState('');
+  const [fleetShowAllRows, setFleetShowAllRows] = useState(false);
 
   useEffect(() => {
     async function loadExternal() {
@@ -70,7 +76,11 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
     });
   }, [rawJobs]);
 
-  const displayMonthYear = activeMonthYear === 'YEARLY2026' ? 'Year 2026' : activeMonthYear;
+  const isYearlyPeriod = activeMonthYear.startsWith('YEARLY');
+  const selectedPeriodYear = isYearlyPeriod
+    ? (activeMonthYear.replace('YEARLY', '') || '2026')
+    : (activeMonthYear.slice(3) || '2026');
+  const displayMonthYear = isYearlyPeriod ? `Year ${selectedPeriodYear}` : activeMonthYear;
 
   // KEY METRICS SUMMARY (This Month / Active Period)
   const summaryMetrics = useMemo(() => {
@@ -82,19 +92,27 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
     let monthJobs: ServiceJob[] = [];
     let periodLabel = '';
 
-    if (activeMonthYear !== 'YEARLY2026') {
+    if (!isYearlyPeriod) {
       monthJobs = jobs;
       periodLabel = activeMonthYear;
     } else {
-      const allJobs = rawYearlyJobs && rawYearlyJobs.length > 0 ? rawYearlyJobs : jobs;
-      const monthPrefix = `${currentYear}-${String(currentMonthIndex + 1).padStart(2, '0')}`;
-      monthJobs = allJobs.filter(j => {
-        const d = j.serviceDate || j.callDate || '';
-        return d.startsWith(monthPrefix) || d.includes(`/${String(currentMonthIndex + 1).padStart(2, '0')}/${currentYear}`) || d.includes(`-${String(currentMonthIndex + 1).padStart(2, '0')}-${currentYear}`);
-      });
+      const yearFilteredAll = (rawYearlyJobs && rawYearlyJobs.length > 0)
+        ? rawYearlyJobs.filter(j => {
+            const d = String(j.callDate || j.serviceDate || '');
+            return d.includes(selectedPeriodYear) || d.includes(`/${selectedPeriodYear.slice(2)}`);
+          })
+        : jobs;
+      const allJobs = jobs.length > 0 ? jobs : yearFilteredAll;
+      if (String(currentYear) === selectedPeriodYear) {
+        const monthPrefix = `${currentYear}-${String(currentMonthIndex + 1).padStart(2, '0')}`;
+        monthJobs = allJobs.filter(j => {
+          const d = j.serviceDate || j.callDate || '';
+          return d.startsWith(monthPrefix) || d.includes(`/${String(currentMonthIndex + 1).padStart(2, '0')}/${currentYear}`) || d.includes(`-${String(currentMonthIndex + 1).padStart(2, '0')}-${currentYear}`);
+        });
+      }
       if (monthJobs.length === 0) {
         monthJobs = allJobs;
-        periodLabel = 'Year 2026';
+        periodLabel = `Year ${selectedPeriodYear}`;
       } else {
         periodLabel = `${monthNames[currentMonthIndex]} ${currentYear}`;
       }
@@ -435,9 +453,9 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
     let plannedCArm = 0;
     let plannedUS = 0;
     
-    const currentYear = new Date().getFullYear().toString();
+    const targetYear = selectedPeriodYear || new Date().getFullYear().toString();
     pmRecords.forEach(r => {
-      if (r.year && !r.year.includes(currentYear)) return; // Only count PMs in the current year
+      if (r.year && !r.year.includes(targetYear)) return; // Only count PMs in the selected year
       if (r.equipmentCategory === 'C-Arm' || (r.sheetName && r.sheetName.includes('C-Arm'))) plannedCArm++;
       else if (r.equipmentCategory === 'Ultrasound' || (r.sheetName && r.sheetName.includes('Ultrasound'))) plannedUS++;
     });
@@ -448,7 +466,9 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
     const yearlyPmJobs = (rawYearlyJobs || []).filter(j => {
       const type = (j.jobType || '').toString().toUpperCase().trim();
       const status = (j.jobStatus || '').toString().toUpperCase().trim();
-      return type.includes('PM') && status === 'DONE';
+      const dateStr = String(j.callDate || j.serviceDate || '');
+      const matchesYear = !dateStr || dateStr.includes(targetYear) || dateStr.includes(`/${targetYear.slice(2)}`);
+      return type.includes('PM') && status === 'DONE' && matchesYear;
     });
 
     yearlyPmJobs.forEach(job => {
@@ -476,7 +496,7 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
         completed: completedCArm + completedUS 
       }
     };
-  }, [pmRecords, rawYearlyJobs]);
+  }, [pmRecords, rawYearlyJobs, selectedPeriodYear]);
 
   const cmOnCallMetrics = useMemo(() => {
     const total = cmOnCallRecords.length;
@@ -585,6 +605,171 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
   const formatTHB = (val: number) =>
     new Intl.NumberFormat('th-TH', { style: 'currency', currency: 'THB', maximumFractionDigits: 0 }).format(val || 0);
 
+  // Cross-system analysis: Match PM All Fleet (by unique Serial Number) with CM Jobs & Quotations
+  const fleetCrossInsights = useMemo(() => {
+    if (!pmFleetSummary || !pmFleetSummary.machines) {
+      return {
+        cmByNormSn: new Map<string, { count: number; revenue: number; paidRepairCount: number }>(),
+        uncontractedWithCmMachines: 0,
+        uncontractedCmJobs: 0,
+        uncontractedCmRevenue: 0,
+        activeWithCmMachines: 0,
+        activeCmJobs: 0,
+        topCmMachines: [] as Array<{ machine: PMFleetMachineDetail; cmCount: number; revenue: number }>,
+      };
+    }
+
+    const normalizeSn = (raw?: string) =>
+      String(raw || '')
+        .replace(/^(s\/n|sn)\s*[:：\-]?\s*/i, '')
+        .replace(/\s+/g, '')
+        .toLowerCase();
+
+    const targetYear = selectedPeriodYear || new Date().getFullYear().toString();
+    const sourceJobs = (rawYearlyJobs && rawYearlyJobs.length > 0 ? rawYearlyJobs : jobs).filter(j => {
+      const type = String(j.jobType || '').toUpperCase();
+      if (!type.includes('CM')) return false;
+      const d = String(j.callDate || j.serviceDate || '');
+      return !d || d.includes(targetYear) || d.includes(`/${targetYear.slice(2)}`);
+    });
+
+    const jobSnStats = new Map<string, { count: number; revenue: number; paidRepairCount: number }>();
+    sourceJobs.forEach(j => {
+      const nsn = normalizeSn(j.serialNumber);
+      if (nsn.length < 3 || nsn === 'n/a' || nsn === 'na' || nsn === 'none' || nsn === '-') return;
+      const prev = jobSnStats.get(nsn) || { count: 0, revenue: 0, paidRepairCount: 0 };
+      prev.count += 1;
+      prev.revenue += Number(j.revenue) || 0;
+      if (String(j.warrantyStatus || '').toLowerCase().includes('paid')) {
+        prev.paidRepairCount += 1;
+      }
+      jobSnStats.set(nsn, prev);
+    });
+
+    const cmByNormSn = new Map<string, { count: number; revenue: number; paidRepairCount: number }>();
+    let uncontractedWithCmMachines = 0;
+    let uncontractedCmJobs = 0;
+    let uncontractedCmRevenue = 0;
+    let activeWithCmMachines = 0;
+    let activeCmJobs = 0;
+    const topCmList: Array<{ machine: PMFleetMachineDetail; cmCount: number; revenue: number }> = [];
+
+    pmFleetSummary.machines.forEach(m => {
+      if (!m.normSn) return;
+      let matched = jobSnStats.get(m.normSn);
+      if (!matched && m.normSn.includes('/')) {
+        const tail = m.normSn.split('/').pop() || '';
+        if (tail.length >= 5) matched = jobSnStats.get(tail);
+      }
+      if (!matched || matched.count === 0) return;
+
+      cmByNormSn.set(m.normSn, matched);
+      topCmList.push({ machine: m, cmCount: matched.count, revenue: matched.revenue });
+
+      const isExpiredOrUncontracted =
+        m.lifecycleStatus === 'warranty_not_renewed' ||
+        m.lifecycleStatus === 'warranty_to_contract_expired' ||
+        m.lifecycleStatus === 'direct_contract_expired';
+
+      if (isExpiredOrUncontracted) {
+        uncontractedWithCmMachines += 1;
+        uncontractedCmJobs += matched.count;
+        uncontractedCmRevenue += matched.revenue;
+      } else {
+        activeWithCmMachines += 1;
+        activeCmJobs += matched.count;
+      }
+    });
+
+    topCmList.sort((a, b) => b.cmCount - a.cmCount || b.revenue - a.revenue);
+
+    return {
+      cmByNormSn,
+      uncontractedWithCmMachines,
+      uncontractedCmJobs,
+      uncontractedCmRevenue,
+      activeWithCmMachines,
+      activeCmJobs,
+      topCmMachines: topCmList.slice(0, 5),
+    };
+  }, [pmFleetSummary, rawYearlyJobs, jobs, selectedPeriodYear]);
+
+  const getLifecycleLabel = (status: PMFleetLifecycleStatus): string => {
+    switch (status) {
+      case 'active_warranty':
+        return 'ยังอยู่ในแผน Warranty';
+      case 'warranty_to_contract_active':
+        return 'Warranty → Contract (Active)';
+      case 'warranty_to_contract_expired':
+        return 'Warranty → Contract (หมดรอบ)';
+      case 'warranty_not_renewed':
+        return 'หมด Warranty (ไม่ต่อ Contract)';
+      case 'direct_contract_active':
+        return 'Contract โดยตรง (Active)';
+      case 'direct_contract_expired':
+        return 'Contract โดยตรง (หมดรอบ)';
+    }
+  };
+
+  const handleExportFleetExcel = () => {
+    if (!pmFleetSummary) return;
+    const convAll = pmFleetSummary.conversion.all;
+    const convCArm = pmFleetSummary.conversion.cArm;
+    const convUS = pmFleetSummary.conversion.ultrasound;
+
+    const summaryRows = [
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': 'เครื่องทั้งหมดใน PM All', 'รวมทั้งหมด': pmFleetSummary.totalMachines, 'C-Arm': pmFleetSummary.totalCArm, 'Ultrasound': pmFleetSummary.totalUltrasound },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': 'ยังมีแผนทำ PM อยู่ (Active)', 'รวมทั้งหมด': pmFleetSummary.activeTotal, 'C-Arm': pmFleetSummary.activeCArm, 'Ultrasound': pmFleetSummary.activeUltrasound },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': 'ไม่มีแผนทำ PM แล้ว (Expired)', 'รวมทั้งหมด': pmFleetSummary.expiredTotal, 'C-Arm': pmFleetSummary.expiredCArm, 'Ultrasound': pmFleetSummary.expiredUltrasound },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': 'ฐาน Warranty เดิมทั้งหมด', 'รวมทั้งหมด': convAll.warrantyOriginTotal, 'C-Arm': convCArm.warrantyOriginTotal, 'Ultrasound': convUS.warrantyOriginTotal },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': 'ยังอยู่ในแผน Warranty', 'รวมทั้งหมด': convAll.stillInWarranty, 'C-Arm': convCArm.stillInWarranty, 'Ultrasound': convUS.stillInWarranty },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': 'ส่วนที่หมดแผน Warranty แล้ว', 'รวมทั้งหมด': convAll.warrantyEndedTotal, 'C-Arm': convCArm.warrantyEndedTotal, 'Ultrasound': convUS.warrantyEndedTotal },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': 'หมด Warranty -> เปลี่ยนสถานะเป็น Contract ได้', 'รวมทั้งหมด': convAll.convertedToContract, 'C-Arm': convCArm.convertedToContract, 'Ultrasound': convUS.convertedToContract },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': '  - ปัจจุบัน Contract ยัง Active', 'รวมทั้งหมด': convAll.convertedActiveContract, 'C-Arm': convCArm.convertedActiveContract, 'Ultrasound': convUS.convertedActiveContract },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': '  - เคยต่อ Contract แต่หมดรอบแล้ว', 'รวมทั้งหมด': convAll.convertedExpiredContract, 'C-Arm': convCArm.convertedExpiredContract, 'Ultrasound': convUS.convertedExpiredContract },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': 'จาก Warranty ไม่มีการต่อสัญญา Contract', 'รวมทั้งหมด': convAll.notRenewed, 'C-Arm': convCArm.notRenewed, 'Ultrasound': convUS.notRenewed },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': 'อัตราการเปลี่ยนเป็น Contract (%)', 'รวมทั้งหมด': `${convAll.conversionRatePct}%`, 'C-Arm': `${convCArm.conversionRatePct}%`, 'Ultrasound': `${convUS.conversionRatePct}%` },
+      { 'หัวข้อวิเคราะห์ (นับจาก S/N ไม่ซ้ำ)': 'Contract โดยตรง (ไม่อยู่ในชีต Warranty)', 'รวมทั้งหมด': convAll.directContractTotal, 'C-Arm': convCArm.directContractTotal, 'Ultrasound': convUS.directContractTotal },
+    ];
+
+    const machineRows = pmFleetSummary.machines.map(m => {
+      const cmInfo = m.normSn ? fleetCrossInsights.cmByNormSn.get(m.normSn) : undefined;
+      return {
+        'Serial Number': m.sn,
+        'ประเภทเครื่อง': m.category,
+        'รุ่น (Model)': m.model,
+        'โรงพยาบาล': m.hospitalName,
+        'ภูมิภาค': m.region,
+        'สถานะวงจรสัญญา': getLifecycleLabel(m.lifecycleStatus),
+        'มีข้อมูลในชีต Warranty': m.inWarrantySheet ? 'ใช่' : 'ไม่ใช่',
+        'มีข้อมูลในชีต Contract': m.inContractSheet ? 'ใช่' : 'ไม่ใช่',
+        'PM ล่าสุด (Warranty)': m.lastWarrantyPmLabel || '-',
+        'PM ล่าสุด (Contract)': m.lastContractPmLabel || '-',
+        'คงเหลือ (เดือน)': m.monthsUntilExpiry !== null ? m.monthsUntilExpiry : '-',
+        [`จำนวนงาน CM ปี ${selectedPeriodYear}`]: cmInfo ? cmInfo.count : 0,
+        [`มูลค่าซ่อม CM ปี ${selectedPeriodYear}`]: cmInfo ? cmInfo.revenue : 0,
+        'วันหมดประกัน (ระบุในชีต)': m.warrantyExpiryText || '-',
+        'หมายเหตุ/เงื่อนไข': m.paymentConditionText || '-',
+      };
+    });
+
+    const wb = XLSX.utils.book_new();
+    const ws1 = XLSX.utils.json_to_sheet(summaryRows);
+    ws1['!cols'] = [{ wch: 44 }, { wch: 16 }, { wch: 16 }, { wch: 16 }];
+    XLSX.utils.book_append_sheet(wb, ws1, 'Conversion Summary');
+
+    const ws2 = XLSX.utils.json_to_sheet(machineRows);
+    ws2['!cols'] = [
+      { wch: 20 }, { wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 14 },
+      { wch: 28 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 },
+      { wch: 16 }, { wch: 18 }, { wch: 20 }, { wch: 20 }, { wch: 25 }
+    ];
+    XLSX.utils.book_append_sheet(wb, ws2, 'Machines (Unique SN)');
+
+    const timestamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(wb, `PM_All_Fleet_Analysis_${timestamp}.xlsx`);
+  };
+
   const handleExportExcel = () => {
     if (jobs.length === 0) return;
     
@@ -668,10 +853,18 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
                 value={activeMonthYear}
                 onChange={(e) => onMonthChange(e.target.value)}
               >
-                <option value="YEARLY2026">Entire Year 2026</option>
-                {['JAN2026', 'FEB2026', 'MAR2026', 'APR2026', 'MAY2026', 'JUN2026', 'JUL2026', 'AUG2026', 'SEP2026', 'OCT2026', 'NOV2026', 'DEC2026'].map(m => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
+                <optgroup label="Year 2026" className="bg-slate-900">
+                  <option value="YEARLY2026">Entire Year 2026</option>
+                  {MONTHS_2026.map(m => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </optgroup>
+                <optgroup label="Year 2027" className="bg-slate-900">
+                  <option value="YEARLY2027">Entire Year 2027</option>
+                  {MONTHS_2027.map(m => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </optgroup>
               </select>
             </div>
           </div>
@@ -803,7 +996,7 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
       </section>
 
       {/* PM ALL EQUIPMENT FLEET OVERVIEW */}
-      <section className="bg-white rounded-lg border border-slate-200 p-5 shadow-sm space-y-5" id="dashboard-pm-fleet-overview">
+      <section className="bg-white rounded-lg border border-slate-200 p-5 shadow-sm space-y-6" id="dashboard-pm-fleet-overview">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-100">
           <div>
             <h2 className="text-sm font-bold text-slate-900 tracking-tight flex items-center gap-2">
@@ -818,6 +1011,11 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums text-slate-600">
+                    สแกน {pmFleetSummary.totalRowsScanned.toLocaleString()} แถว → เครื่องไม่ซ้ำ {pmFleetSummary.totalMachines.toLocaleString()} เครื่อง
+                    {pmFleetSummary.deduplicatedRowsCount > 0 && ` (รวมแถว S/N ซ้ำข้าม/ในชีต ${pmFleetSummary.deduplicatedRowsCount.toLocaleString()} แถว)`}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums text-slate-600">
                     เกณฑ์มีแผน PM: {pmFleetSummary.asOfLabel}
                   </span>
                 </>
@@ -825,15 +1023,27 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
             </div>
           </div>
 
-          {onNavigateToTab && (
-            <button
-              onClick={() => onNavigateToTab('pm-schedule')}
-              className="self-start sm:self-auto px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>ดูตาราง PM Schedule</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+            {pmFleetSummary && pmFleetSummary.totalMachines > 0 && (
+              <button
+                onClick={handleExportFleetExcel}
+                className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                title="ส่งออกรายงานวิเคราะห์ราย Serial Number เป็น Excel"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Fleet Excel</span>
+              </button>
+            )}
+            {onNavigateToTab && (
+              <button
+                onClick={() => onNavigateToTab('pm-schedule')}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <span>ดูตาราง PM Schedule</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {isLoadingExternal && !pmFleetSummary ? (
@@ -873,8 +1083,136 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
             ? Math.round((pmFleetSummary.expiredUltrasound / pmFleetSummary.totalUltrasound) * 1000) / 10
             : 0;
 
+          const convAll = pmFleetSummary.conversion.all;
+          const convCArm = pmFleetSummary.conversion.cArm;
+          const convUS = pmFleetSummary.conversion.ultrasound;
+
+          const filteredDrilldownMachines = pmFleetSummary.machines.filter(m => {
+            if (fleetCategoryFilter !== 'All' && m.category !== fleetCategoryFilter) return false;
+
+            if (fleetListFilter === 'warrantyEnded') {
+              if (
+                m.lifecycleStatus !== 'warranty_to_contract_active' &&
+                m.lifecycleStatus !== 'warranty_to_contract_expired' &&
+                m.lifecycleStatus !== 'warranty_not_renewed'
+              ) return false;
+            } else if (fleetListFilter === 'converted') {
+              if (
+                m.lifecycleStatus !== 'warranty_to_contract_active' &&
+                m.lifecycleStatus !== 'warranty_to_contract_expired'
+              ) return false;
+            } else if (fleetListFilter === 'notRenewed') {
+              if (m.lifecycleStatus !== 'warranty_not_renewed') return false;
+            } else if (fleetListFilter === 'expiringSoon') {
+              if (!(m.hasActiveWarranty || m.hasActiveContract)) return false;
+              if (m.monthsUntilExpiry === null || m.monthsUntilExpiry < 0 || m.monthsUntilExpiry > 5) return false;
+            } else if (fleetListFilter === 'uncontractedCM') {
+              const isUncontracted =
+                m.lifecycleStatus === 'warranty_not_renewed' ||
+                m.lifecycleStatus === 'warranty_to_contract_expired' ||
+                m.lifecycleStatus === 'direct_contract_expired';
+              if (!isUncontracted) return false;
+              const cmInfo = m.normSn ? fleetCrossInsights.cmByNormSn.get(m.normSn) : undefined;
+              if (!cmInfo || cmInfo.count === 0) return false;
+            }
+
+            if (fleetSearchQuery.trim()) {
+              const q = fleetSearchQuery.trim().toLowerCase();
+              const hay = `${m.hospitalName} ${m.sn} ${m.model} ${m.region}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          const visibleMachines = fleetShowAllRows ? filteredDrilldownMachines : filteredDrilldownMachines.slice(0, 10);
+
+          const renderConversionColumn = (
+            title: string,
+            subtitle: string,
+            stats: typeof convAll,
+            accentColorClass: string,
+            extraClass: string
+          ) => {
+            const notRenewedPct = stats.warrantyEndedTotal > 0
+              ? Math.round((stats.notRenewed / stats.warrantyEndedTotal) * 1000) / 10
+              : 0;
+            return (
+              <div className={`flex flex-col justify-between space-y-4 ${extraClass}`}>
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-xs font-semibold ${accentColorClass}`}>{title}</span>
+                    <span className="text-xs font-mono tabular-nums font-bold text-indigo-700">
+                      ต่อสัญญา {stats.conversionRatePct}%
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">{subtitle}</div>
+
+                  <div className="mt-3 flex items-baseline gap-2">
+                    <span className="text-2xl font-bold text-slate-900 font-mono tabular-nums tracking-tight">
+                      {stats.warrantyEndedTotal.toLocaleString()}
+                    </span>
+                    <span className="text-xs font-medium text-slate-500">
+                      เครื่องหมดแผน Warranty (จากฐาน {stats.warrantyOriginTotal.toLocaleString()} เครื่อง)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+                    <div
+                      className="h-full bg-indigo-600"
+                      style={{ width: `${stats.conversionRatePct}%` }}
+                      title={`เปลี่ยนเป็น Contract ได้: ${stats.convertedToContract} เครื่อง (${stats.conversionRatePct}%)`}
+                    />
+                    <div
+                      className="h-full bg-rose-400"
+                      style={{ width: `${notRenewedPct}%` }}
+                      title={`ไม่มีการต่อสัญญา Contract: ${stats.notRenewed} เครื่อง (${notRenewedPct}%)`}
+                    />
+                  </div>
+
+                  <div className="border-t border-slate-100 pt-3 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-slate-700 font-medium">เปลี่ยนสถานะเป็น Contract ได้</span>
+                      <div className="text-right font-mono tabular-nums">
+                        <strong className="text-sm text-indigo-700">{stats.convertedToContract.toLocaleString()}</strong>
+                        <span className="text-[11px] text-slate-400 ml-1.5">เครื่อง ({stats.conversionRatePct}%)</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 pl-3 text-[11px] text-slate-500">
+                      <span>Contract ยัง Active · หมดรอบรอต่อ</span>
+                      <span className="font-mono tabular-nums">
+                        <strong className="text-emerald-700">{stats.convertedActiveContract.toLocaleString()}</strong>
+                        {' · '}
+                        <strong className="text-slate-600">{stats.convertedExpiredContract.toLocaleString()}</strong>
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-1 border-t border-slate-100/80">
+                      <span className="text-slate-700 font-medium">จาก Warranty ไม่ต่อสัญญา Contract</span>
+                      <div className="text-right font-mono tabular-nums">
+                        <strong className="text-sm text-rose-700">{stats.notRenewed.toLocaleString()}</strong>
+                        <span className="text-[11px] text-slate-400 ml-1.5">เครื่อง ({notRenewedPct}%)</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-1 border-t border-slate-100/80 text-[11px] text-slate-500">
+                      <span>ยังอยู่ใน Warranty · Contract โดยตรง</span>
+                      <span className="font-mono tabular-nums">
+                        <strong className="text-amber-700">{stats.stillInWarranty.toLocaleString()}</strong>
+                        {' · '}
+                        <strong className="text-slate-700">{stats.directContractTotal.toLocaleString()}</strong>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          };
+
           return (
             <>
+              {/* 1. Primary 3-Column Overview */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-0 lg:divide-x lg:divide-slate-200">
                 {/* Column 1: 1. เครื่องทั้งหมดใน PM All */}
                 <div className="lg:pr-6 flex flex-col justify-between space-y-4">
@@ -883,7 +1221,7 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
                       1. เครื่องทั้งหมดใน PM All
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      รวมเครื่องใน Warranty · Contract · เครื่องที่ไม่มีแผน PM แล้ว
+                      รวมเครื่องใน Warranty · Contract · เครื่องที่ไม่มีแผน PM แล้ว (S/N ไม่ซ้ำ)
                     </div>
                     <div className="mt-3 flex items-baseline gap-2">
                       <span className="text-3xl font-bold text-slate-900 font-mono tabular-nums tracking-tight">
@@ -995,7 +1333,7 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
                   </div>
                 </div>
 
-                {/* Column 3: 3. ไม่มีแผนเข้า PM แล้ว (หมดประกัน / ไม่ต่อสัญญา) */}
+                {/* Column 3: 3. ไม่มีแผนเข้า PM แล้ว */}
                 <div className="lg:pl-6 pt-5 lg:pt-0 border-t lg:border-t-0 border-slate-100 flex flex-col justify-between space-y-4">
                   <div>
                     <div className="flex items-center justify-between gap-2">
@@ -1007,7 +1345,7 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      หมดประกัน / ยังไม่ได้ต่อสัญญา MA (กลุ่มเป้าหมายเสนอต่อสัญญา)
+                      หมดประกัน / สัญญาจบแล้ว ยังไม่มีแผน PM รอบใหม่
                     </div>
                     <div className="mt-3 flex items-baseline gap-2">
                       <span className="text-3xl font-bold text-slate-800 font-mono tabular-nums tracking-tight">
@@ -1050,6 +1388,453 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
                 </div>
               </div>
 
+              {/* 2. Warranty -> Contract Conversion Analysis (Serial Number Deduplicated) */}
+              <div className="pt-5 border-t border-slate-200 space-y-4" id="pm-fleet-warranty-conversion">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900 tracking-tight">
+                      วิเคราะห์การเปลี่ยนสถานะหลังหมดแผน Warranty เป็น Contract (อ้างอิง Serial Number ไม่ซ้ำ)
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      เปรียบเทียบเครื่องจากฐาน Warranty ที่หมดแผนแล้วว่ามีกี่เครื่องเปลี่ยนสถานะเข้าสู่ PM Contract และมีกี่เครื่องที่ยังไม่ต่อสัญญา (รวมทั้ง C-ARM และ Ultrasound)
+                    </p>
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono tabular-nums shrink-0">
+                    S/N ไม่ซ้ำในฐาน Warranty: <strong className="text-slate-800">{convAll.warrantyOriginTotal.toLocaleString()}</strong> เครื่อง
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-0 lg:divide-x lg:divide-slate-200">
+                  {renderConversionColumn(
+                    'ภาพรวมทั้งหมด (C-ARM + Ultrasound)',
+                    'สรุปเครื่องที่หมดแผน Warranty และย้ายไปต่อ Contract',
+                    convAll,
+                    'text-slate-800',
+                    'lg:pr-6'
+                  )}
+                  {renderConversionColumn(
+                    'กลุ่ม C-ARM (หมดแผน Warranty → Contract)',
+                    'เทียบ S/N ระหว่าง IIS All PM C-Arm และ PM Contract C-Arm',
+                    convCArm,
+                    'text-blue-700',
+                    'lg:px-6 pt-5 lg:pt-0 border-t lg:border-t-0 border-slate-100'
+                  )}
+                  {renderConversionColumn(
+                    'กลุ่ม Ultrasound (หมดแผน Warranty → Contract)',
+                    'เทียบ S/N ระหว่าง IIS All PM Ultrasound และ PM Contract Ultrasound',
+                    convUS,
+                    'text-teal-700',
+                    'lg:pl-6 pt-5 lg:pt-0 border-t lg:border-t-0 border-slate-100'
+                  )}
+                </div>
+              </div>
+
+              {/* 3. Additional Fleet Intelligence: Renewal Forecast, CM Risk on Uncontracted Fleet, & Region/Model Analysis */}
+              <div className="pt-5 border-t border-slate-200 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Left 5 cols: Upcoming Expirations & Uncontracted CM Risk */}
+                <div className="lg:col-span-5 space-y-5 lg:pr-6 lg:border-r lg:border-slate-200">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      พยากรณ์เครื่องใกล้หมดแผน PM (ล่วงหน้า 6 เดือน)
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      กลุ่มเป้าหมายสำหรับเสนอขาย MA ใหม่ (Warranty ใกล้หมด) และต่ออายุสัญญา (Contract ใกล้หมด)
+                    </p>
+
+                    <div className="mt-3 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between py-2 border-b border-slate-100">
+                        <div>
+                          <div className="font-semibold text-slate-800">หมดแผนภายใน 0–3 เดือน</div>
+                          <div className="text-[11px] text-slate-500">
+                            Warranty {pmFleetSummary.upcomingExpiry.within3Months.warranty} · Contract {pmFleetSummary.upcomingExpiry.within3Months.contract}
+                          </div>
+                        </div>
+                        <div className="text-right font-mono tabular-nums">
+                          <span className="text-base font-bold text-amber-700">
+                            {pmFleetSummary.upcomingExpiry.within3Months.total.toLocaleString()}
+                          </span>
+                          <span className="text-[11px] text-slate-500 ml-1">เครื่อง</span>
+                          <div className="text-[11px] text-slate-400">
+                            C-Arm {pmFleetSummary.upcomingExpiry.within3Months.cArm} · US {pmFleetSummary.upcomingExpiry.within3Months.ultrasound}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between py-2 border-b border-slate-100">
+                        <div>
+                          <div className="font-semibold text-slate-800">หมดแผนภายใน 4–6 เดือน</div>
+                          <div className="text-[11px] text-slate-500">
+                            Warranty {pmFleetSummary.upcomingExpiry.within4To6Months.warranty} · Contract {pmFleetSummary.upcomingExpiry.within4To6Months.contract}
+                          </div>
+                        </div>
+                        <div className="text-right font-mono tabular-nums">
+                          <span className="text-base font-bold text-slate-800">
+                            {pmFleetSummary.upcomingExpiry.within4To6Months.total.toLocaleString()}
+                          </span>
+                          <span className="text-[11px] text-slate-500 ml-1">เครื่อง</span>
+                          <div className="text-[11px] text-slate-400">
+                            C-Arm {pmFleetSummary.upcomingExpiry.within4To6Months.cArm} · US {pmFleetSummary.upcomingExpiry.within4To6Months.ultrasound}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Cross-system CM Risk on Uncontracted Machines */}
+                  <div className="pt-2">
+                    <h3 className="text-xs font-bold text-slate-900">
+                      วิเคราะห์งานซ่อม CM บนเครื่องที่ไม่มีสัญญา (ปี {selectedPeriodYear})
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      จับคู่ Serial Number ระหว่างเครื่องที่หมดแผน/ไม่ต่อสัญญา กับประวัติเปิดงาน CM ใน Call Center
+                    </p>
+
+                    <div className="mt-3 grid grid-cols-2 gap-4 py-2.5 border-y border-slate-100 text-xs">
+                      <div>
+                        <div className="text-[11px] text-slate-500">เครื่องนอกสัญญาที่มีงาน CM</div>
+                        <div className="font-mono tabular-nums mt-0.5">
+                          <span className="text-lg font-bold text-rose-700">
+                            {fleetCrossInsights.uncontractedWithCmMachines.toLocaleString()}
+                          </span>
+                          <span className="text-[11px] text-slate-500 ml-1">
+                            เครื่อง ({fleetCrossInsights.uncontractedCmJobs} งาน CM)
+                          </span>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">รายได้ซ่อม CM เครื่องนอกสัญญา</div>
+                        <div className="font-mono tabular-nums mt-0.5">
+                          <span className="text-lg font-bold text-slate-900">
+                            {formatTHB(fleetCrossInsights.uncontractedCmRevenue)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {fleetCrossInsights.topCmMachines.length > 0 && (
+                      <div className="mt-2.5 space-y-1.5">
+                        <div className="text-[11px] font-semibold text-slate-600">
+                          เครื่องที่มีการแจ้งซ่อม CM สูงสุด (อ้างอิง S/N)
+                        </div>
+                        {fleetCrossInsights.topCmMachines.map((item) => (
+                          <div
+                            key={`${item.machine.category}-${item.machine.sn}`}
+                            className="flex items-center justify-between gap-2 text-[11px] py-1 border-b border-slate-100/80 last:border-b-0"
+                          >
+                            <div className="min-w-0 truncate">
+                              <span className="font-medium text-slate-800">{item.machine.hospitalName}</span>
+                              <span className="text-slate-400 mx-1">·</span>
+                              <span className="font-mono text-slate-500">{item.machine.sn}</span>
+                              <span className="text-slate-400 mx-1">·</span>
+                              <span className={item.machine.lifecycleStatus === 'warranty_not_renewed' ? 'text-rose-600 font-medium' : 'text-slate-500'}>
+                                {getLifecycleLabel(item.machine.lifecycleStatus)}
+                              </span>
+                            </div>
+                            <span className="font-mono tabular-nums font-bold text-slate-800 shrink-0">
+                              {item.cmCount} CM
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right 7 cols: By Region & Top Models Conversion Table */}
+                <div className="lg:col-span-7 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-900">
+                        {fleetInsightView === 'region'
+                          ? 'วิเคราะห์อัตราการต่อสัญญาแยกตามภูมิภาค (By Region)'
+                          : 'วิเคราะห์รุ่นเครื่องหลักในระบบและอัตราต่อสัญญา (Top 10 Models)'}
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        เรียงตามจำนวนเครื่องทั้งหมด (นับตาม S/N ไม่ซ้ำ) เพื่อช่วยวางแผนทีมขายและวิศวกรในแต่ละพื้นที่/รุ่น
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start sm:self-auto shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setFleetInsightView('region')}
+                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                          fleetInsightView === 'region'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        รายภูมิภาค ({pmFleetSummary.byRegion.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFleetInsightView('model')}
+                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                          fleetInsightView === 'model'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        รุ่นเครื่องหลัก ({pmFleetSummary.topModels.length})
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto border border-slate-200 rounded-md">
+                    {fleetInsightView === 'region' ? (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                            <th className="py-2 px-3">ภูมิภาค</th>
+                            <th className="py-2 px-2.5 text-right">ทั้งหมด</th>
+                            <th className="py-2 px-2.5 text-right">มีแผน PM</th>
+                            <th className="py-2 px-2.5 text-right">หมด Warranty</th>
+                            <th className="py-2 px-2.5 text-right text-indigo-700">ต่อ Contract</th>
+                            <th className="py-2 px-2.5 text-right text-rose-700">ไม่ต่อสัญญา</th>
+                            <th className="py-2 px-3 text-right">อัตราต่อสัญญา</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                          {pmFleetSummary.byRegion.map((r) => (
+                            <tr key={r.region} className="hover:bg-slate-50/70">
+                              <td className="py-2 px-3 font-sans font-semibold text-slate-800">{r.region}</td>
+                              <td className="py-2 px-2.5 text-right text-slate-900 font-semibold">{r.total.toLocaleString()}</td>
+                              <td className="py-2 px-2.5 text-right text-emerald-700">{r.active.toLocaleString()}</td>
+                              <td className="py-2 px-2.5 text-right text-slate-700">{r.warrantyEnded.toLocaleString()}</td>
+                              <td className="py-2 px-2.5 text-right text-indigo-700 font-semibold">{r.convertedToContract.toLocaleString()}</td>
+                              <td className="py-2 px-2.5 text-right text-rose-700">{r.notRenewed.toLocaleString()}</td>
+                              <td className="py-2 px-3 text-right">
+                                <div className="inline-flex items-center justify-end gap-2">
+                                  <div className="w-12 h-1.5 bg-slate-100 rounded-full overflow-hidden hidden sm:block">
+                                    <div className="h-full bg-indigo-600" style={{ width: `${r.conversionRatePct}%` }} />
+                                  </div>
+                                  <span className="font-bold text-slate-800 w-11 text-right">{r.conversionRatePct}%</span>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    ) : (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                            <th className="py-2 px-3">รุ่นเครื่อง (Model)</th>
+                            <th className="py-2 px-2.5">ประเภท</th>
+                            <th className="py-2 px-2.5 text-right">ทั้งหมด</th>
+                            <th className="py-2 px-2.5 text-right">มีแผน PM</th>
+                            <th className="py-2 px-2.5 text-right text-indigo-700">ต่อ Contract</th>
+                            <th className="py-2 px-2.5 text-right text-rose-700">ไม่ต่อสัญญา</th>
+                            <th className="py-2 px-3 text-right">อัตราต่อสัญญา</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                          {pmFleetSummary.topModels.map((m) => (
+                            <tr key={`${m.category}-${m.model}`} className="hover:bg-slate-50/70">
+                              <td className="py-2 px-3 font-sans font-semibold text-slate-800">{m.model}</td>
+                              <td className="py-2 px-2.5 font-sans text-slate-500">{m.category}</td>
+                              <td className="py-2 px-2.5 text-right text-slate-900 font-semibold">{m.total.toLocaleString()}</td>
+                              <td className="py-2 px-2.5 text-right text-emerald-700">{m.active.toLocaleString()}</td>
+                              <td className="py-2 px-2.5 text-right text-indigo-700 font-semibold">{m.convertedToContract.toLocaleString()}</td>
+                              <td className="py-2 px-2.5 text-right text-rose-700">{m.notRenewed.toLocaleString()}</td>
+                              <td className="py-2 px-3 text-right">
+                                <div className="inline-flex items-center justify-end gap-2">
+                                  <div className="w-12 h-1.5 bg-slate-100 rounded-full overflow-hidden hidden sm:block">
+                                    <div className="h-full bg-indigo-600" style={{ width: `${m.conversionRatePct}%` }} />
+                                  </div>
+                                  <span className="font-bold text-slate-800 w-11 text-right">{m.conversionRatePct}%</span>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* 4. Interactive Serial-Number Machine Drill-Down */}
+              <div className="pt-4 border-t border-slate-200 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      ตรวจสอบรายชื่อเครื่องราย Serial Number ({pmFleetSummary.machines.length.toLocaleString()} เครื่อง)
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      เจาะลึกรายโรงพยาบาลและ Serial Number เพื่อติดตามเครื่องที่หมดแผน Warranty, ไม่ต่อสัญญา, ใกล้หมดอายุ หรือมีงาน CM
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFleetDrilldownOpen((prev) => !prev)}
+                    className="self-start sm:self-auto px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-md transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <span>{fleetDrilldownOpen ? 'ซ่อนตารางรายเครื่อง' : 'เปิดตารางรายชื่อเครื่อง (S/N)'}</span>
+                    {fleetDrilldownOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+
+                {fleetDrilldownOpen && (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md">
+                        {([
+                          { id: 'notRenewed', label: `ไม่ต่อ Contract (${convAll.notRenewed})` },
+                          { id: 'converted', label: `เปลี่ยนเป็น Contract (${convAll.convertedToContract})` },
+                          { id: 'warrantyEnded', label: `หมด Warranty ทั้งหมด (${convAll.warrantyEndedTotal})` },
+                          {
+                            id: 'expiringSoon',
+                            label: `ใกล้หมดใน 6 เดือน (${pmFleetSummary.upcomingExpiry.within3Months.total + pmFleetSummary.upcomingExpiry.within4To6Months.total})`,
+                          },
+                          {
+                            id: 'uncontractedCM',
+                            label: `นอกสัญญาที่มีงาน CM (${fleetCrossInsights.uncontractedWithCmMachines})`,
+                          },
+                          { id: 'all', label: `ทั้งหมด (${pmFleetSummary.machines.length})` },
+                        ] as const).map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => {
+                              setFleetListFilter(tab.id);
+                              setFleetShowAllRows(false);
+                            }}
+                            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                              fleetListFilter === tab.id
+                                ? 'bg-white text-slate-900 shadow-sm'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+                          {(['All', 'C-Arm', 'Ultrasound'] as const).map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => {
+                                setFleetCategoryFilter(cat);
+                                setFleetShowAllRows(false);
+                              }}
+                              className={`px-2 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                                fleetCategoryFilter === cat
+                                  ? 'bg-white text-slate-900 shadow-sm'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {cat === 'All' ? 'ทุกประเภท' : cat}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={fleetSearchQuery}
+                            onChange={(e) => {
+                              setFleetSearchQuery(e.target.value);
+                              setFleetShowAllRows(false);
+                            }}
+                            placeholder="ค้นหา รพ. / S/N / รุ่น..."
+                            className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-blue-500 w-52"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto border border-slate-200 rounded-md">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                            <th className="py-2 px-3">โรงพยาบาล</th>
+                            <th className="py-2 px-2.5">Serial Number</th>
+                            <th className="py-2 px-2.5">ประเภท · รุ่น</th>
+                            <th className="py-2 px-2.5">ภาค</th>
+                            <th className="py-2 px-2.5">สถานะวงจรสัญญา</th>
+                            <th className="py-2 px-2.5">PM ล่าสุด (W / C)</th>
+                            <th className="py-2 px-3 text-right">งาน CM ปี {selectedPeriodYear}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {visibleMachines.length === 0 ? (
+                            <tr>
+                              <td colSpan={7} className="py-6 text-center text-slate-400">
+                                ไม่พบข้อมูลเครื่องที่ตรงกับเงื่อนไขที่เลือก
+                              </td>
+                            </tr>
+                          ) : (
+                            visibleMachines.map((m, idx) => {
+                              const cmInfo = m.normSn ? fleetCrossInsights.cmByNormSn.get(m.normSn) : undefined;
+                              const statusColor =
+                                m.lifecycleStatus === 'warranty_to_contract_active' || m.lifecycleStatus === 'direct_contract_active'
+                                  ? 'text-indigo-700 font-semibold'
+                                  : m.lifecycleStatus === 'active_warranty'
+                                  ? 'text-emerald-700 font-semibold'
+                                  : m.lifecycleStatus === 'warranty_not_renewed'
+                                  ? 'text-rose-700 font-semibold'
+                                  : 'text-slate-600 font-medium';
+                              return (
+                                <tr key={`${m.category}-${m.sn}-${idx}`} className="hover:bg-slate-50/70">
+                                  <td className="py-2 px-3 font-medium text-slate-800">{m.hospitalName}</td>
+                                  <td className="py-2 px-2.5 font-mono text-slate-700">{m.sn}</td>
+                                  <td className="py-2 px-2.5 text-slate-600">
+                                    <span className={m.category === 'C-Arm' ? 'text-blue-700 font-medium' : 'text-teal-700 font-medium'}>
+                                      {m.category}
+                                    </span>
+                                    <span className="text-slate-400 mx-1">·</span>
+                                    <span>{m.model}</span>
+                                  </td>
+                                  <td className="py-2 px-2.5 text-slate-500">{m.region}</td>
+                                  <td className={`py-2 px-2.5 ${statusColor}`}>
+                                    {getLifecycleLabel(m.lifecycleStatus)}
+                                    {m.monthsUntilExpiry !== null && m.monthsUntilExpiry >= 0 && m.monthsUntilExpiry <= 5 && (
+                                      <span className="text-amber-700 font-normal ml-1.5">
+                                        (อีก {m.monthsUntilExpiry + 1} เดือน)
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2.5 font-mono tabular-nums text-[11px] text-slate-500">
+                                    W: {m.lastWarrantyPmLabel || '-'} · C: {m.lastContractPmLabel || '-'}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                    {cmInfo ? (
+                                      <span className="text-rose-700 font-bold">{cmInfo.count} ครั้ง</span>
+                                    ) : (
+                                      <span className="text-slate-400">0</span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {filteredDrilldownMachines.length > 10 && (
+                      <div className="flex items-center justify-between text-xs text-slate-500">
+                        <span>
+                          แสดง {visibleMachines.length.toLocaleString()} จาก {filteredDrilldownMachines.length.toLocaleString()} เครื่อง
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setFleetShowAllRows((prev) => !prev)}
+                          className="text-blue-600 hover:text-blue-700 font-semibold cursor-pointer"
+                        >
+                          {fleetShowAllRows ? 'ย่อรายการ' : `ดูทั้งหมด (${filteredDrilldownMachines.length.toLocaleString()} เครื่อง)`}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Per-sheet breakdown strip */}
               {pmFleetSummary.bySheet.length > 0 && (
                 <div className="pt-4 border-t border-slate-100">
@@ -1058,7 +1843,7 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
                       จำแนกตามแผ่นงานใน PM All (จำนวนแถวรายชีต)
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      W = Warranty · C = Contract · เครื่องที่ย้ายจาก Warranty ไปต่อ Contract จะถูกนับไม่ซ้ำในสรุป 3 ช่องด้านบน
+                      W = Warranty · C = Contract · เครื่องที่ย้ายจาก Warranty ไปต่อ Contract จะถูกนับไม่ซ้ำในสรุปด้านบน
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-0 lg:divide-x lg:divide-slate-200 text-xs pt-1">

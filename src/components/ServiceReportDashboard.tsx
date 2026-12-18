@@ -51,7 +51,9 @@ import {
   fetchQuotations,
   QuotationRecord,
   normalizeQuotationStatus,
-  MONTHS
+  MONTHS_2026,
+  MONTHS_2027,
+  ALL_MONTHS
 } from '../sheetsService';
 
 interface ServiceReportDashboardProps {
@@ -324,7 +326,14 @@ export default function ServiceReportDashboard({
 
   // Normalize jobs list for the active period and engineer filter
   const baseJobs = useMemo(() => {
-    const source = periodInfo.isYearly && yearlyJobs.length > 0 ? yearlyJobs : currentJobs;
+    const source = periodInfo.isYearly
+      ? (currentJobs.length > 0
+          ? currentJobs
+          : yearlyJobs.filter(j => {
+              const d = String(j.callDate || j.serviceDate || '');
+              return d.includes(periodInfo.year) || d.includes(`/${periodInfo.year.slice(2)}`);
+            }))
+      : currentJobs;
     return source.map(j => {
       const rawType = String(j.jobType || '').toUpperCase().trim();
       const normalizedType = rawType.includes('PM') ? 'PM' : rawType.includes('CM') ? 'CM' : (j.jobType || 'Other');
@@ -333,7 +342,7 @@ export default function ServiceReportDashboard({
         normalizedType
       };
     });
-  }, [currentJobs, yearlyJobs, periodInfo.isYearly]);
+  }, [currentJobs, yearlyJobs, periodInfo.isYearly, periodInfo.year]);
 
   const filteredJobs = useMemo(() => {
     if (selectedEngineer === 'All') return baseJobs;
@@ -656,8 +665,8 @@ export default function ServiceReportDashboard({
       totalAmount: number;
     }> = {};
 
-    // Initialize standard 2026 months in order so user can filter any month
-    MONTHS.forEach(mKey => {
+    // Initialize standard 2026 & 2027 months in order so user can filter any month
+    ALL_MONTHS.forEach(mKey => {
       const abbr = mKey.slice(0, 3);
       const yr = mKey.slice(3);
       const meta = MONTH_ABBR_MAP[abbr];
@@ -1416,10 +1425,18 @@ export default function ServiceReportDashboard({
                 onChange={(e) => onMonthChange(e.target.value)}
                 className="bg-transparent text-white text-xs font-bold font-mono focus:outline-none cursor-pointer"
               >
-                <option value="YEARLY2026" className="bg-slate-900 text-white">ทั้งปี 2026 (YEARLY)</option>
-                {MONTHS.map(m => (
-                  <option key={m} value={m} className="bg-slate-900 text-white">{m}</option>
-                ))}
+                <optgroup label="ปี 2026" className="bg-slate-900 text-white">
+                  <option value="YEARLY2026" className="bg-slate-900 text-white">ทั้งปี 2026 (YEARLY)</option>
+                  {MONTHS_2026.map(m => (
+                    <option key={m} value={m} className="bg-slate-900 text-white">{m}</option>
+                  ))}
+                </optgroup>
+                <optgroup label="ปี 2027" className="bg-slate-900 text-white">
+                  <option value="YEARLY2027" className="bg-slate-900 text-white">ทั้งปี 2027 (YEARLY)</option>
+                  {MONTHS_2027.map(m => (
+                    <option key={m} value={m} className="bg-slate-900 text-white">{m}</option>
+                  ))}
+                </optgroup>
               </select>
             </div>
           )}
