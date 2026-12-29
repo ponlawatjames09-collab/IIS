@@ -51,7 +51,23 @@ export interface ServiceJob {
   processTimeStart?: string;
   processTimeStop?: string;
   processDescription?: string;
+  statusWork?: StatusWork; // Column AZ: Status Work
 }
+
+export type StatusWork =
+  | ''
+  | 'ดำเนินการแล้วเสร็จ / Finished'
+  | 'รอเสนอราคา / Quotation'
+  | 'รออะไหล่ / Waiting For Spae Part';
+
+export const STATUS_WORK_OPTIONS: Exclude<StatusWork, ''>[] = [
+  'ดำเนินการแล้วเสร็จ / Finished',
+  'รอเสนอราคา / Quotation',
+  'รออะไหล่ / Waiting For Spae Part'
+];
+
+export const STATUS_WORK_FINISHED_CONFIRM_TEXT =
+  'ข้าพเจ้าได้ตรวจสอบงานข้างต้นแล้วสามารถใช้งานได้เป็นปกติ';
 
 export interface LineConfig {
   channelAccessToken: string;

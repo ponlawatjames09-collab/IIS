@@ -1,7 +1,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import logoImage from '../assets/logo.png';
 import { X, Printer, CloudLightning, Download, CheckCircle2, RefreshCw, Eye, FileText, PenTool } from 'lucide-react';
-import { ServiceJob } from '../types';
+import { ServiceJob, STATUS_WORK_FINISHED_CONFIRM_TEXT } from '../types';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
 import { uploadPDFToDrive } from '../driveService';
@@ -19,6 +19,15 @@ export default function JobPDFModal({ job, onClose, accessToken }: JobPDFModalPr
   const jobTags = [];
   if (job.isRepair) jobTags.push('Repair');
   if (job.isComplain) jobTags.push('Complain');
+
+  const isStatusFinished =
+    job.statusWork === 'ดำเนินการแล้วเสร็จ / Finished' ||
+    (!job.statusWork && job.jobStatus === 'Done');
+  const isStatusQuotation = job.statusWork === 'รอเสนอราคา / Quotation';
+  const isStatusWaitingSparePart =
+    job.statusWork === 'รออะไหล่ / Waiting For Spae Part' ||
+    (!job.statusWork && job.jobStatus === 'Pending');
+  const isStatusWait = isStatusQuotation || isStatusWaitingSparePart;
 
   const [hasSigned, setHasSigned] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<'idle' | 'generating' | 'uploading' | 'success' | 'error'>('idle');
@@ -268,8 +277,8 @@ export default function JobPDFModal({ job, onClose, accessToken }: JobPDFModalPr
                     <td className="border-r border-black-safe">{job.serviceDate || job.callDate}</td>
                     <td className="border-r border-black-safe">{job.travelTimeStart || ''}</td>
                     <td className="border-r border-black-safe">{job.travelTimeStop || ''}</td>
-                    <td className="border-r border-black-safe"></td>
-                    <td className="border-r border-black-safe">/</td>
+                    <td className="border-r border-black-safe">{isStatusWait ? '/' : ''}</td>
+                    <td className="border-r border-black-safe">{!isStatusWait ? '/' : ''}</td>
                     <td className="border-r border-black-safe">Travel</td>
                     <td className="">{job.engineerName}</td>
                   </tr>
@@ -277,8 +286,8 @@ export default function JobPDFModal({ job, onClose, accessToken }: JobPDFModalPr
                     <td className="border-r border-black-safe">{job.serviceDate || job.callDate}</td>
                     <td className="border-r border-black-safe">{job.processTimeStart || ''}</td>
                     <td className="border-r border-black-safe">{job.processTimeStop || ''}</td>
-                    <td className="border-r border-black-safe"></td>
-                    <td className="border-r border-black-safe">/</td>
+                    <td className="border-r border-black-safe">{isStatusWait ? '/' : ''}</td>
+                    <td className="border-r border-black-safe">{!isStatusWait ? '/' : ''}</td>
                     <td className="border-r border-black-safe text-[9px] leading-[1.1] p-0.5">{job.processDescription || (job.jobType === 'PM' ? 'PM, Performance test, Cleaning.' : 'Check System.')}</td>
                     <td className="">{job.engineerName}</td>
                   </tr>
@@ -307,7 +316,7 @@ export default function JobPDFModal({ job, onClose, accessToken }: JobPDFModalPr
                 </div>
                 <div className="p-2 min-h-[40px]">
                   <div className="font-bold mb-1 uppercase">REMARK / หมายเหตุ</div>
-                  <div className="text-red-600-safe text-center">{job.jobStatus === 'Pending' ? 'รอเครมอะไหล่ประมาณ 3 - 7 วัน' : '-'}</div>
+                  <div className="text-red-600-safe text-center">{isStatusWaitingSparePart ? 'รอเครมอะไหล่ประมาณ 3 - 7 วัน' : '-'}</div>
                 </div>
               </div>
 
@@ -330,14 +339,19 @@ export default function JobPDFModal({ job, onClose, accessToken }: JobPDFModalPr
               </table>
 
               {/* Checkboxes Row */}
-              <div className="p-2 border-b border-black-safe flex gap-10 justify-center">
-                <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={job.jobStatus === 'Pending'} readOnly className="border-black-safe rounded-none" /> รออะไหล่ / Waiting For Spae Part</label>
+              <div className="p-2 border-b border-black-safe flex flex-wrap gap-x-5 gap-y-1 justify-center text-[12pt]">
+                <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={isStatusFinished} readOnly className="border-black-safe rounded-none" /> ดำเนินการแล้วเสร็จ / Finished</label>
+                <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={isStatusQuotation} readOnly className="border-black-safe rounded-none" /> รอเสนอราคา / Quotation</label>
+                <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={isStatusWaitingSparePart} readOnly className="border-black-safe rounded-none" /> รออะไหล่ / Waiting For Spae Part</label>
                 <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={job.isRepair} readOnly className="border-black-safe rounded-none" /> Repair</label>
                 <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={job.isComplain} readOnly className="border-black-safe rounded-none" /> Complain</label>
               </div>
 
-              <div className="border-b-[1.5px] border-black-safe h-5 w-full flex items-center justify-start pl-8">
-                 <label className="flex items-center gap-1.5"><input type="checkbox" checked={false} readOnly className="border-black-safe rounded-none" /> </label>
+              <div className="border-b-[1.5px] border-black-safe min-h-[24px] py-0.5 w-full flex items-center justify-start px-6 text-[12pt]">
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={isStatusFinished} readOnly className="border-black-safe rounded-none" />
+                  <span>{isStatusFinished ? STATUS_WORK_FINISHED_CONFIRM_TEXT : ''}</span>
+                </label>
               </div>
 
               {/* Signatures */}

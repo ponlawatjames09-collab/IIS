@@ -521,7 +521,14 @@ async function executeViaServiceAccount(
             method: "POST",
             headers: jsonHeaders,
             body: JSON.stringify({
-              requests: [{ addSheet: { properties: { title: monthYear } } }]
+              requests: [{
+                addSheet: {
+                  properties: {
+                    title: monthYear,
+                    gridProperties: { rowCount: 1000, columnCount: Math.max(55, headers.length) }
+                  }
+                }
+              }]
             })
           });
           if (headers.length > 0) {
@@ -646,13 +653,20 @@ async function executeViaServiceAccount(
     }
 
     case "addSheet": {
+      const sheetProps: Record<string, any> = { title: payload.title };
+      if (Number(payload.columnCount) > 0) {
+        sheetProps.gridProperties = {
+          rowCount: Number(payload.rowCount) > 0 ? Number(payload.rowCount) : 1000,
+          columnCount: Number(payload.columnCount)
+        };
+      }
       const res = await fetch(
         `https://sheets.googleapis.com/v4/spreadsheets/${payload.spreadsheetId}:batchUpdate`,
         {
           method: "POST",
           headers: jsonHeaders,
           body: JSON.stringify({
-            requests: [{ addSheet: { properties: { title: payload.title } } }]
+            requests: [{ addSheet: { properties: sheetProps } }]
           })
         }
       );
@@ -664,6 +678,61 @@ async function executeViaServiceAccount(
         };
       }
       return { status: 200, body: { ok: true, data } };
+    }
+
+    case "ensureSheetColumns": {
+      const minColumns = Math.max(1, Math.min(200, Number(payload.minColumns) || 55));
+      const targetTitles: string[] = Array.isArray(payload.titles) ? payload.titles : [];
+      const metaRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${payload.spreadsheetId}?fields=sheets.properties(sheetId,title,gridProperties(columnCount,rowCount))`,
+        { headers: jsonHeaders }
+      );
+      const metaData = await metaRes.json();
+      if (!metaRes.ok) {
+        return {
+          status: metaRes.status,
+          body: { ok: false, status: metaRes.status, error: metaData?.error?.message || `HTTP ${metaRes.status}` }
+        };
+      }
+      const sheets = metaData?.sheets || [];
+      const requests: any[] = [];
+      const expanded: string[] = [];
+      for (const s of sheets) {
+        const title = String(s?.properties?.title || "").trim();
+        const sheetId = s?.properties?.sheetId;
+        const cols = Number(s?.properties?.gridProperties?.columnCount || 0);
+        if (targetTitles.length > 0 && !targetTitles.includes(title)) continue;
+        if (typeof sheetId === "number" && cols < minColumns) {
+          requests.push({
+            updateSheetProperties: {
+              properties: {
+                sheetId,
+                gridProperties: { columnCount: minColumns }
+              },
+              fields: "gridProperties.columnCount"
+            }
+          });
+          expanded.push(title);
+        }
+      }
+      if (requests.length > 0) {
+        const updRes = await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${payload.spreadsheetId}:batchUpdate`,
+          {
+            method: "POST",
+            headers: jsonHeaders,
+            body: JSON.stringify({ requests })
+          }
+        );
+        const updData = await updRes.json();
+        if (!updRes.ok) {
+          return {
+            status: updRes.status,
+            body: { ok: false, status: updRes.status, error: updData?.error?.message || `HTTP ${updRes.status}` }
+          };
+        }
+      }
+      return { status: 200, body: { ok: true, data: { expanded } } };
     }
 
     case "createSpreadsheet": {

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Calendar, Tag, HardDrive, Clipboard, User, Phone, CheckSquare, DollarSign, Wrench, RefreshCw, AlertCircle, Sparkles, Clock } from 'lucide-react';
-import { ServiceJob, SystemSettings } from '../types';
+import { Calendar, Tag, HardDrive, Clipboard, User, Phone, CheckSquare, DollarSign, Wrench, RefreshCw, AlertCircle, Sparkles, Clock, CheckCircle2, FileText, Package } from 'lucide-react';
+import { ServiceJob, SystemSettings, StatusWork, STATUS_WORK_FINISHED_CONFIRM_TEXT } from '../types';
 import { normalize24hTime } from '../sheetsService';
 
 interface JobFormProps {
@@ -61,7 +61,8 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
     invoiceNumber: '',
     contractNumber: '',
     billingOfficerName: '',
-    billingOfficerPhone: ''
+    billingOfficerPhone: '',
+    statusWork: ''
   });
 
   const [isSaving, setIsSaving] = useState(false);
@@ -139,7 +140,8 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
       invoiceNumber: '',
       contractNumber: '',
       billingOfficerName: '',
-      billingOfficerPhone: ''
+      billingOfficerPhone: '',
+      statusWork: ''
     });
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -1043,6 +1045,88 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
               </div>
             </div>
           </div>
+        </div>
+
+        {/* STATUS WORK TOGGLE (Column AZ) */}
+        <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+              <CheckSquare className="w-4 h-4 text-blue-600" />
+              <span>Status Work / สถานะผลการดำเนินงาน</span>
+            </label>
+            {formData.statusWork && (
+              <button
+                type="button"
+                onClick={() => handleInputChange('statusWork', '')}
+                className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 underline cursor-pointer"
+              >
+                ล้างการเลือก
+              </button>
+            )}
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Status Work"
+            className="grid grid-cols-1 md:grid-cols-3 gap-2"
+          >
+            {(
+              [
+                {
+                  value: 'ดำเนินการแล้วเสร็จ / Finished' as StatusWork,
+                  label: 'ดำเนินการแล้วเสร็จ / Finished',
+                  icon: CheckCircle2,
+                  activeClass: 'bg-emerald-600 border-emerald-600 text-white shadow-sm ring-2 ring-emerald-200',
+                  inactiveClass: 'bg-white border-slate-300 text-slate-700 hover:border-emerald-400 hover:bg-emerald-50/50',
+                  iconActiveClass: 'text-white',
+                  iconInactiveClass: 'text-emerald-600'
+                },
+                {
+                  value: 'รอเสนอราคา / Quotation' as StatusWork,
+                  label: 'รอเสนอราคา / Quotation',
+                  icon: FileText,
+                  activeClass: 'bg-amber-500 border-amber-500 text-white shadow-sm ring-2 ring-amber-200',
+                  inactiveClass: 'bg-white border-slate-300 text-slate-700 hover:border-amber-400 hover:bg-amber-50/50',
+                  iconActiveClass: 'text-white',
+                  iconInactiveClass: 'text-amber-600'
+                },
+                {
+                  value: 'รออะไหล่ / Waiting For Spae Part' as StatusWork,
+                  label: 'รออะไหล่ / Waiting For Spae Part',
+                  icon: Package,
+                  activeClass: 'bg-rose-600 border-rose-600 text-white shadow-sm ring-2 ring-rose-200',
+                  inactiveClass: 'bg-white border-slate-300 text-slate-700 hover:border-rose-400 hover:bg-rose-50/50',
+                  iconActiveClass: 'text-white',
+                  iconInactiveClass: 'text-rose-600'
+                }
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const isSelected = formData.statusWork === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  onClick={() => handleInputChange('statusWork', isSelected ? '' : opt.value)}
+                  className={`min-h-[46px] px-3 py-2.5 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.99] ${
+                    isSelected ? opt.activeClass : opt.inactiveClass
+                  }`}
+                >
+                  <Icon className={`w-4 h-4 shrink-0 ${isSelected ? opt.iconActiveClass : opt.iconInactiveClass}`} />
+                  <span className="leading-snug text-center">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {formData.statusWork === 'ดำเนินการแล้วเสร็จ / Finished' && (
+            <div className="flex items-start gap-2 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2.5 text-emerald-900 text-xs font-semibold">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span>{STATUS_WORK_FINISHED_CONFIRM_TEXT}</span>
+            </div>
+          )}
         </div>
 
         {/* FOOTER: Buttons */}

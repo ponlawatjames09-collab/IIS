@@ -6,7 +6,7 @@ export const HEADERS = [
   "Hospital Name", "Department", "Equipment Name", "Serial Number", "Equipment Type", 
   "Problem Description", "Safety Q1", "Safety Q2", "Customer Name", "Customer Phone", 
   "Building Floor", "Engineer Name", "Service Date", "Warranty Status", "Remark", 
-  "Document Status", "Revenue", "Cost", "Product", "Is Repair", "Is Complain", "Spare Parts", "Spare Part Serial/12NC", "Spare Part Description", "Spare Part Remark", "Billing Status", "Engineer 2", "Engineer 3", "Engineer 4", "Spare Parts 2", "Spare Part 2 Serial/12NC", "Spare Part 2 Description", "Spare Part 2 Remark", "Travel Time Start", "Travel Time Stop", "Process Time Start", "Process Time Stop", "Process Description", "Spare Parts 3", "Invoice", "เลขที่สัญญา", "ชื่อเจ้าหน้าที่วางบิล", "เบอร์โทร", "Spare Part 3 Serial/12NC", "Spare Part 3 Description", "Spare Part 3 Remark"
+  "Document Status", "Revenue", "Cost", "Product", "Is Repair", "Is Complain", "Spare Parts", "Spare Part Serial/12NC", "Spare Part Description", "Spare Part Remark", "Billing Status", "Engineer 2", "Engineer 3", "Engineer 4", "Spare Parts 2", "Spare Part 2 Serial/12NC", "Spare Part 2 Description", "Spare Part 2 Remark", "Travel Time Start", "Travel Time Stop", "Process Time Start", "Process Time Stop", "Process Description", "Spare Parts 3", "Invoice", "เลขที่สัญญา", "ชื่อเจ้าหน้าที่วางบิล", "เบอร์โทร", "Spare Part 3 Serial/12NC", "Spare Part 3 Description", "Spare Part 3 Remark", "Status Work"
 ];
 
 export const MONTHS_2026 = [
@@ -187,7 +187,7 @@ const sheetsCreateSpreadsheet = async (
     body: JSON.stringify({
       valueInputOption: 'RAW',
       data: sheetTitles.map(m => ({
-        range: `${m}!A1:AY1`,
+        range: `${m}!A1:AZ1`,
         values: [headers]
       }))
     })
@@ -576,6 +576,7 @@ export const mapRowToJob = (row: any[]): ServiceJob => {
     sparePartSerial3: row[48] ? String(row[48]) : '',
     sparePartDescription3: row[49] ? String(row[49]) : '',
     sparePartRemark3: row[50] ? String(row[50]) : '',
+    statusWork: row[51] ? (String(row[51]).trim() as ServiceJob['statusWork']) : '',
   };
 };
 
@@ -635,7 +636,8 @@ export const mapJobToRow = (job: ServiceJob): any[] => {
     job.billingOfficerPhone || '',
     job.sparePartSerial3 || '',
     job.sparePartDescription3 || '',
-    job.sparePartRemark3 || ''
+    job.sparePartRemark3 || '',
+    job.statusWork || ''
   ];
 };
 
@@ -719,7 +721,7 @@ const inFlightYearProvision = new Map<string, Promise<{ created: string[]; heade
 
 /**
  * Ensures monthly tabs (e.g. JAN2027-DEC2027) exist in the Call Center Record spreadsheet
- * and that all 51 standard headers (A1:AY1) are populated cleanly.
+ * and that all 52 standard headers (A1:AZ1) are populated cleanly.
  */
 export const ensureYearMonthlySheetsAndHeaders = async (
   spreadsheetId: string,
@@ -762,7 +764,7 @@ export const ensureYearMonthlySheetsAndHeaders = async (
     const missingMonths = targetMonths.filter(m => !existingSet.has(m));
     const existingTargetMonths = targetMonths.filter(m => existingSet.has(m));
 
-    // Create missing monthly sheets and set full A1:AY1 headers
+    // Create missing monthly sheets and set full A1:AZ1 headers
     for (const monthTitle of missingMonths) {
       const addRes = await sheetsAddSheet(spreadsheetId, monthTitle, accessToken);
       if (!addRes.ok) {
@@ -774,7 +776,7 @@ export const ensureYearMonthlySheetsAndHeaders = async (
         created.push(monthTitle);
       }
 
-      const hdrRes = await sheetsUpdateValues(spreadsheetId, `${monthTitle}!A1:AY1`, [HEADERS], accessToken);
+      const hdrRes = await sheetsUpdateValues(spreadsheetId, `${monthTitle}!A1:AZ1`, [HEADERS], accessToken);
       if (!hdrRes.ok) {
         throw new Error(`ไม่สามารถเพิ่มหัวตารางในแผ่นงาน ${monthTitle} ได้: ${hdrRes.error || `HTTP ${hdrRes.status}`}`);
       }
@@ -783,7 +785,7 @@ export const ensureYearMonthlySheetsAndHeaders = async (
 
     // Verify headers on any already-existing target months
     if (existingTargetMonths.length > 0) {
-      const ranges = existingTargetMonths.map(m => `${m}!A1:AY1`);
+      const ranges = existingTargetMonths.map(m => `${m}!A1:AZ1`);
       const batch = await sheetsBatchGetValues(spreadsheetId, ranges, accessToken);
       const valueRanges = batch.valueRanges || [];
 
@@ -794,21 +796,22 @@ export const ensureYearMonthlySheetsAndHeaders = async (
         const atCol = String(row1[45] || '').trim();
         const auCol = String(row1[46] || '').trim();
         const avCol = String(row1[47] || '').trim();
+        const azCol = String(row1[51] || '').trim();
 
-        if (!firstCol || row1.length < HEADERS.length || atCol !== HEADERS[45] || auCol !== HEADERS[46] || avCol !== HEADERS[47]) {
-          // If row 1 has no standard Job Number header, write all 51 headers cleanly
+        if (!firstCol || row1.length < HEADERS.length || atCol !== HEADERS[45] || auCol !== HEADERS[46] || avCol !== HEADERS[47] || azCol !== HEADERS[51]) {
+          // If row 1 has no standard Job Number header, write all 52 headers cleanly
           if (!firstCol || row1.length < 44) {
-            const upd = await sheetsUpdateValues(spreadsheetId, `${monthTitle}!A1:AY1`, [HEADERS], accessToken);
+            const upd = await sheetsUpdateValues(spreadsheetId, `${monthTitle}!A1:AZ1`, [HEADERS], accessToken);
             if (upd.ok) headersUpdated.push(monthTitle);
           } else {
-            // Preserve existing A..AS headers while filling AT..AY
-            const updAtAv = await sheetsUpdateValues(
+            // Preserve existing A..AS headers while filling AT..AZ
+            const updAtAz = await sheetsUpdateValues(
               spreadsheetId,
-              `${monthTitle}!AT1:AY1`,
-              [HEADERS.slice(45, 51)],
+              `${monthTitle}!AT1:AZ1`,
+              [HEADERS.slice(45, 52)],
               accessToken
             );
-            if (updAtAv.ok) headersUpdated.push(monthTitle);
+            if (updAtAz.ok) headersUpdated.push(monthTitle);
           }
         }
       }
@@ -863,12 +866,13 @@ export const ensureBillingContactHeadersAllMonths = async (
       return;
     }
 
-    const ranges = targetMonths.map(m => `${m}!AT1:AY1`);
+    const ranges = targetMonths.map(m => `${m}!AT1:AZ1`);
     const data = await sheetsBatchGetValues(spreadsheetId, ranges, accessToken);
     const valueRanges = data.valueRanges || [];
 
     const expectedAtToAv = ["เลขที่สัญญา", "ชื่อเจ้าหน้าที่วางบิล", "เบอร์โทร"];
     const expectedAwToAy = ["Spare Part 3 Serial/12NC", "Spare Part 3 Description", "Spare Part 3 Remark"];
+    const expectedAz = "Status Work";
 
     const updatePromises: Promise<any>[] = [];
 
@@ -880,6 +884,7 @@ export const ensureBillingContactHeadersAllMonths = async (
       const awVal = String(row[3] || '').trim();
       const axVal = String(row[4] || '').trim();
       const ayVal = String(row[5] || '').trim();
+      const azVal = String(row[6] || '').trim();
 
       if (atVal !== expectedAtToAv[0] || auVal !== expectedAtToAv[1] || avVal !== expectedAtToAv[2]) {
         updatePromises.push(
@@ -890,6 +895,12 @@ export const ensureBillingContactHeadersAllMonths = async (
       if (!awVal && !axVal && !ayVal) {
         updatePromises.push(
           sheetsUpdateValues(spreadsheetId, `${monthTitle}!AW1:AY1`, [expectedAwToAy], accessToken)
+        );
+      }
+
+      if (!azVal) {
+        updatePromises.push(
+          sheetsUpdateValues(spreadsheetId, `${monthTitle}!AZ1`, [[expectedAz]], accessToken)
         );
       }
     });
@@ -920,7 +931,7 @@ export const appendJobToSheet = async (
 
   if (!res.ok && (res.status === 400 || res.status === 404)) {
     await sheetsAddSheet(spreadsheetId, monthYear, accessToken);
-    await sheetsUpdateValues(spreadsheetId, `${monthYear}!A1:AY1`, [HEADERS], accessToken);
+    await sheetsUpdateValues(spreadsheetId, `${monthYear}!A1:AZ1`, [HEADERS], accessToken);
     res = await sheetsAppendValues(spreadsheetId, `${monthYear}!A1`, [rowValues], accessToken);
   }
 
@@ -1022,7 +1033,7 @@ export const appendJobAtomicToSheet = async (
   let colARes = await sheetsGetValuesFresh(spreadsheetId, `${monthYear}!A2:A`, accessToken);
   if (!colARes.ok && (colARes.status === 400 || colARes.status === 404)) {
     await sheetsAddSheet(spreadsheetId, monthYear, accessToken);
-    await sheetsUpdateValues(spreadsheetId, `${monthYear}!A1:AY1`, [HEADERS], accessToken);
+    await sheetsUpdateValues(spreadsheetId, `${monthYear}!A1:AZ1`, [HEADERS], accessToken);
     colARes = { ok: true, status: 200, values: [] };
   } else if (!colARes.ok) {
     throw new Error(`Failed to read latest Job Number from Google Sheets: ${colARes.error || `Code: ${colARes.status}`}`);
