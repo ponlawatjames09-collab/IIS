@@ -62,7 +62,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
       }
       const list: AuthenticatedEngineer[] = Array.isArray(data.engineers) ? data.engineers : [];
       setEngineers(list);
-      setSelectedName((prev) => (prev && list.some((e) => e.engineerName === prev) ? prev : list[0]?.engineerName || ''));
+      setSelectedName((prev) => (prev && list.some((e) => e.engineerName === prev) ? prev : ''));
     } catch (err: any) {
       setLoadError(err?.message || 'เชื่อมต่อเซิร์ฟเวอร์เพื่อดึงรายชื่อผู้ใช้งานไม่สำเร็จ');
     } finally {
@@ -127,7 +127,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
   const submitLogin = useCallback(async (pin: string) => {
     if (isSubmittingRef.current || lockoutSeconds > 0 || pin.length !== PIN_LENGTH) return;
     if (!selectedName) {
-      setError('กรุณาเลือกชื่อผู้ใช้งาน (Engineer Name) ก่อนกรอกรหัส PIN');
+      setError('กรุณาเลือกผู้เข้าใช้งานก่อนกรอกรหัส PIN');
       return;
     }
 
@@ -422,7 +422,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
                     className="text-xs font-bold text-slate-700 flex items-center gap-1.5"
                   >
                     <UserCheck className="w-3.5 h-3.5 text-blue-600" />
-                    <span>ผู้ใช้งาน (Engineer Name)</span>
+                    <span>ผู้ใช้งาน</span>
                   </label>
                   <button
                     type="button"
@@ -469,11 +469,14 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
                       ) : engineers.length === 0 ? (
                         <option value="">ไม่พบรายชื่อในแผ่นงาน Engineers</option>
                       ) : (
-                        engineers.map((eng) => (
-                          <option key={eng.engineerName} value={eng.engineerName}>
-                            {eng.engineerName}
-                          </option>
-                        ))
+                        <>
+                          <option value="">กรุณาเลือกผู้เข้าใช้งาน</option>
+                          {engineers.map((eng) => (
+                            <option key={eng.engineerName} value={eng.engineerName}>
+                              {eng.engineerName}
+                            </option>
+                          ))}
+                        </>
                       )}
                     </select>
                     <ChevronDown className="pointer-events-none w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2" />
