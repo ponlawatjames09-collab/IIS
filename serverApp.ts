@@ -257,6 +257,103 @@ async function getServiceAccountAccessToken(sa: ServiceAccountCredentials): Prom
   return token;
 }
 
+const jobSheetLocks = new Map<string, Promise<void>>();
+
+async function withJobSheetLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+  const prev = jobSheetLocks.get(lockKey) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => current);
+  jobSheetLocks.set(lockKey, chained);
+
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (jobSheetLocks.get(lockKey) === chained) {
+      jobSheetLocks.delete(lockKey);
+    }
+  }
+}
+
+function extractJobSeqServer(jNum: any): number {
+  if (!jNum) return 0;
+  const clean = String(jNum).trim();
+  if (!clean) return 0;
+
+  if (/^\d+$/.test(clean)) {
+    const val = parseInt(clean, 10);
+    if (clean.length >= 5) {
+      const seqStr = clean.substring(0, clean.length - 4);
+      const seq = parseInt(seqStr, 10);
+      if (!isNaN(seq)) return seq;
+    }
+    return val;
+  }
+
+  const matches = clean.match(/(\d+)(?:\D*)$/);
+  if (matches && matches[1]) {
+    const num = parseInt(matches[1], 10);
+    if (!isNaN(num)) return num;
+  }
+
+  const anyMatch = clean.match(/\d+/);
+  if (anyMatch) {
+    const num = parseInt(anyMatch[0], 10);
+    if (!isNaN(num)) return num;
+  }
+  return 0;
+}
+
+function parseMonthYearPartsServer(callDate: string): { monthYear: string; monthNumStr: string; yearStr: string } {
+  const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+  if (callDate && callDate.includes("-")) {
+    const parts = callDate.split("-");
+    if (parts.length === 3) {
+      const year = parseInt(parts[0], 10);
+      const monthIdx = parseInt(parts[1], 10) - 1;
+      if (!isNaN(year) && !isNaN(monthIdx) && monthIdx >= 0 && monthIdx < 12) {
+        return {
+          monthYear: `${months[monthIdx]}${year}`,
+          monthNumStr: String(monthIdx + 1).padStart(2, "0"),
+          yearStr: String(year).slice(-2)
+        };
+      }
+    }
+  }
+  const d = new Date(callDate || Date.now());
+  const safeDate = isNaN(d.getTime()) ? new Date() : d;
+  const year = safeDate.getFullYear();
+  const monthIdx = safeDate.getMonth();
+  return {
+    monthYear: `${months[monthIdx]}${year}`,
+    monthNumStr: String(monthIdx + 1).padStart(2, "0"),
+    yearStr: String(year).slice(-2)
+  };
+}
+
+function parseRowNumberFromUpdatedRange(updatedRange?: string): number | null {
+  if (!updatedRange) return null;
+  const match = String(updatedRange).match(/![A-Za-z]+(\d+)/);
+  if (!match) return null;
+  const rowNum = parseInt(match[1], 10);
+  return isNaN(rowNum) ? null : rowNum;
+}
+
+function colIndexToLetter(index: number): string {
+  let col = "";
+  let n = index + 1;
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    col = String.fromCharCode(65 + rem) + col;
+    n = Math.floor((n - 1) / 26);
+  }
+  return col;
+}
+
 async function executeViaServiceAccount(
   sa: ServiceAccountCredentials,
   action: string,
@@ -364,6 +461,170 @@ async function executeViaServiceAccount(
       return { status: 200, body: { ok: true, data } };
     }
 
+    case "appendJobAtomic": {
+      const spreadsheetId = String(payload.spreadsheetId || "").trim();
+      const callDate = String(payload.callDate || "").trim();
+      const headers: string[] = Array.isArray(payload.headers) ? payload.headers : [];
+      const rawRowValues: any[] = Array.isArray(payload.rowValues) ? [...payload.rowValues] : [];
+
+      if (!spreadsheetId || rawRowValues.length === 0) {
+        return {
+          status: 400,
+          body: { ok: false, status: 400, error: "spreadsheetId and rowValues are required" }
+        };
+      }
+
+      const derived = parseMonthYearPartsServer(callDate);
+      const monthYear = String(payload.monthYear || derived.monthYear).trim();
+      const monthNumStr = derived.monthNumStr;
+      const yearStr = derived.yearStr;
+
+      return await withJobSheetLock(`${spreadsheetId}::${monthYear}`, async () => {
+        const readColA = async () => {
+          const colARange = encodeURIComponent(`${monthYear}!A2:A`);
+          const res = await fetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${colARange}`,
+            { headers: authHeaders }
+          );
+          const data = await res.json();
+          return { res, data };
+        };
+
+        const normJobNum = (v: any): string => String(v ?? "").trim().replace(/^0+(?=\d)/, "");
+
+        const computeNextJobNum = (rowsA: any[][], excludeRowNum?: number): { jobNumber: string; maxSeq: number } => {
+          let maxSeq = 0;
+          const used = new Set<string>();
+          for (let i = 0; i < rowsA.length; i++) {
+            const sheetRow = i + 2;
+            if (excludeRowNum && sheetRow === excludeRowNum) continue;
+            const rawVal = rowsA[i]?.[0] !== undefined && rowsA[i]?.[0] !== null ? String(rowsA[i][0]).trim() : "";
+            if (!rawVal) continue;
+            used.add(normJobNum(rawVal));
+            const seq = extractJobSeqServer(rawVal);
+            if (seq > maxSeq) maxSeq = seq;
+          }
+          let nextSeq = maxSeq + 1;
+          let candidate = `${String(nextSeq).padStart(2, "0")}${monthNumStr}${yearStr}`;
+          while (used.has(normJobNum(candidate))) {
+            nextSeq += 1;
+            candidate = `${String(nextSeq).padStart(2, "0")}${monthNumStr}${yearStr}`;
+          }
+          return { jobNumber: candidate, maxSeq };
+        };
+
+        // 1. Fresh read of Column A (auto-create tab if missing)
+        let colAResult = await readColA();
+        if (!colAResult.res.ok && (colAResult.res.status === 400 || colAResult.res.status === 404)) {
+          await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+            method: "POST",
+            headers: jsonHeaders,
+            body: JSON.stringify({
+              requests: [{ addSheet: { properties: { title: monthYear } } }]
+            })
+          });
+          if (headers.length > 0) {
+            const endCol = colIndexToLetter(headers.length - 1);
+            const headerRange = encodeURIComponent(`${monthYear}!A1:${endCol}1`);
+            await fetch(
+              `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${headerRange}?valueInputOption=RAW`,
+              {
+                method: "PUT",
+                headers: jsonHeaders,
+                body: JSON.stringify({ values: [headers] })
+              }
+            );
+          }
+          colAResult = { res: { ok: true, status: 200 } as Response, data: { values: [] } };
+        } else if (!colAResult.res.ok) {
+          return {
+            status: colAResult.res.status,
+            body: {
+              ok: false,
+              status: colAResult.res.status,
+              error: colAResult.data?.error?.message || `HTTP ${colAResult.res.status}`
+            }
+          };
+        }
+
+        // 2. Compute next unique Job Number from live sheet data
+        let { jobNumber: assignedJobNumber } = computeNextJobNum(colAResult.data?.values || []);
+        rawRowValues[0] = assignedJobNumber;
+
+        // 3. Append row via INSERT_ROWS
+        const appendRange = encodeURIComponent(`${monthYear}!A1`);
+        const appendRes = await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${appendRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+          {
+            method: "POST",
+            headers: jsonHeaders,
+            body: JSON.stringify({ values: [rawRowValues] })
+          }
+        );
+        const appendData = await appendRes.json();
+        if (!appendRes.ok) {
+          return {
+            status: appendRes.status,
+            body: {
+              ok: false,
+              status: appendRes.status,
+              error: appendData?.error?.message || `HTTP ${appendRes.status}`
+            }
+          };
+        }
+
+        const myRowNumber = parseRowNumberFromUpdatedRange(appendData?.updates?.updatedRange);
+
+        // 4. Post-write verification & self-healing against multi-instance / cross-client race conditions
+        if (myRowNumber) {
+          for (let attempt = 0; attempt < 5; attempt++) {
+            const verify = await readColA();
+            if (!verify.res.ok) break;
+            const rowsA: any[][] = verify.data?.values || [];
+            const targetNorm = normJobNum(assignedJobNumber);
+            const matchingRows: number[] = [];
+            for (let i = 0; i < rowsA.length; i++) {
+              const val = rowsA[i]?.[0] !== undefined && rowsA[i]?.[0] !== null ? String(rowsA[i][0]).trim() : "";
+              if (val && normJobNum(val) === targetNorm) {
+                matchingRows.push(i + 2);
+              }
+            }
+
+            // Unique or we won the first-row tie-break -> done!
+            if (matchingRows.length <= 1 || matchingRows[0] === myRowNumber) {
+              break;
+            }
+
+            // Another concurrent write took the same Job Number on an earlier row -> reassign ONLY our row's Column A
+            const reassigned = computeNextJobNum(rowsA, myRowNumber);
+            assignedJobNumber = reassigned.jobNumber;
+            const cellRange = encodeURIComponent(`${monthYear}!A${myRowNumber}`);
+            const fixRes = await fetch(
+              `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${cellRange}?valueInputOption=USER_ENTERED`,
+              {
+                method: "PUT",
+                headers: jsonHeaders,
+                body: JSON.stringify({ values: [[assignedJobNumber]] })
+              }
+            );
+            if (!fixRes.ok) break;
+          }
+        }
+
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            data: {
+              jobNumber: assignedJobNumber,
+              monthYear,
+              rowNumber: myRowNumber
+            }
+          }
+        };
+      });
+    }
+
     case "clearValues": {
       const range = encodeURIComponent(payload.range);
       const res = await fetch(
@@ -422,6 +683,7 @@ async function executeViaServiceAccount(
         };
       }
       if (payload.headers && payload.headers.length > 0) {
+        const endCol = colIndexToLetter(payload.headers.length - 1);
         await fetch(
           `https://sheets.googleapis.com/v4/spreadsheets/${created.spreadsheetId}/values:batchUpdate`,
           {
@@ -429,7 +691,7 @@ async function executeViaServiceAccount(
             headers: jsonHeaders,
             body: JSON.stringify({
               valueInputOption: "RAW",
-              data: sheetTitles.map((t) => ({ range: `${t}!A1:BC1`, values: [payload.headers] }))
+              data: sheetTitles.map((t) => ({ range: `${t}!A1:${endCol}1`, values: [payload.headers] }))
             })
           }
         );

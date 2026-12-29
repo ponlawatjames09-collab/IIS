@@ -91,6 +91,9 @@ function doPost(e) {
       case "appendValues":
         return handleAppendValues_(payload);
 
+      case "appendJobAtomic":
+        return handleAppendJobAtomic_(payload);
+
       case "clearValues":
         return handleClearValues_(payload);
 
@@ -351,6 +354,94 @@ function handleAppendValues_(payload) {
     return jsonOut_({
       ok: true,
       data: { appendedRows: normalized.length, startRow: nextRow }
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function extractJobSeqGas_(jNum) {
+  if (!jNum) return 0;
+  var clean = String(jNum).trim();
+  if (!clean) return 0;
+  if (/^\\d+$/.test(clean)) {
+    if (clean.length >= 5) {
+      var seq = parseInt(clean.substring(0, clean.length - 4), 10);
+      if (!isNaN(seq)) return seq;
+    }
+    return parseInt(clean, 10) || 0;
+  }
+  var matches = clean.match(/(\\d+)(?:\\D*)$/);
+  if (matches && matches[1]) return parseInt(matches[1], 10) || 0;
+  var anyMatch = clean.match(/\\d+/);
+  return anyMatch ? (parseInt(anyMatch[0], 10) || 0) : 0;
+}
+
+function handleAppendJobAtomic_(payload) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var ss = SpreadsheetApp.openById(payload.spreadsheetId);
+    var monthYear = String(payload.monthYear || "").trim();
+    var callDate = String(payload.callDate || "").trim();
+    var headers = payload.headers || [];
+    var rowValues = (payload.rowValues || []).slice();
+
+    var monthNumStr = "01";
+    var yearStr = "26";
+    if (callDate && callDate.indexOf("-") !== -1) {
+      var parts = callDate.split("-");
+      if (parts.length === 3) {
+        monthNumStr = ("0" + parts[1]).slice(-2);
+        yearStr = String(parts[0]).slice(-2);
+      }
+    } else {
+      var d = new Date(callDate || Date.now());
+      monthNumStr = ("0" + (d.getMonth() + 1)).slice(-2);
+      yearStr = String(d.getFullYear()).slice(-2);
+    }
+
+    var sheet = ss.getSheetByName(monthYear);
+    if (!sheet) {
+      sheet = ss.insertSheet(monthYear);
+      if (headers.length > 0) {
+        sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      }
+    }
+
+    var lastRow = sheet.getLastRow();
+    var maxSeq = 0;
+    var used = {};
+    if (lastRow >= 2) {
+      var colA = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+      for (var i = 0; i < colA.length; i++) {
+        var rawVal = String(colA[i][0] || "").trim();
+        if (!rawVal) continue;
+        used[rawVal.replace(/^0+(?=\\d)/, "")] = true;
+        var seq = extractJobSeqGas_(rawVal);
+        if (seq > maxSeq) maxSeq = seq;
+      }
+    }
+
+    var nextSeq = maxSeq + 1;
+    var jobNumber = (nextSeq < 10 ? "0" + nextSeq : String(nextSeq)) + monthNumStr + yearStr;
+    while (used[jobNumber.replace(/^0+(?=\\d)/, "")]) {
+      nextSeq += 1;
+      jobNumber = (nextSeq < 10 ? "0" + nextSeq : String(nextSeq)) + monthNumStr + yearStr;
+    }
+
+    rowValues[0] = jobNumber;
+    var nextRow = Math.max(2, lastRow + 1);
+    sheet.getRange(nextRow, 1, 1, rowValues.length).setValues([rowValues]);
+    SpreadsheetApp.flush();
+
+    return jsonOut_({
+      ok: true,
+      data: {
+        jobNumber: jobNumber,
+        monthYear: monthYear,
+        rowNumber: nextRow
+      }
     });
   } finally {
     lock.releaseLock();

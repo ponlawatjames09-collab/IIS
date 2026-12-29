@@ -37,6 +37,7 @@ interface MutationResponse {
   ok: boolean;
   status: number;
   error?: string;
+  updatedRange?: string;
 }
 
 const META_CACHE_TTL_MS = 120_000;
@@ -280,6 +281,38 @@ const sheetsGetValues = async (spreadsheetId: string, rawRange: string, accessTo
   );
 };
 
+/**
+ * Always reads live values directly from Google Sheets (bypasses TTL readCache).
+ * Used when computing unique Job Numbers or verifying concurrent writes.
+ */
+const sheetsGetValuesFresh = async (spreadsheetId: string, rawRange: string, accessToken: string): Promise<ValuesResponse> => {
+  if (shouldUseBridge(accessToken)) {
+    const res = await callGoogleBridge<{ values?: any[][] }>('getValues', { spreadsheetId, range: rawRange });
+    return {
+      ok: res.ok,
+      status: res.status,
+      values: res.data?.values || [],
+      error: res.error
+    };
+  }
+
+  const encoded = encodeURIComponent(rawRange);
+  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encoded}`, {
+    method: 'GET',
+    headers: { 'Authorization': `Bearer ${accessToken}` }
+  });
+  if (!res.ok) {
+    let errText = `Code: ${res.status}`;
+    try {
+      const errJson = await res.json();
+      if (errJson.error?.message) errText += ` - ${errJson.error.message}`;
+    } catch {}
+    return { ok: false, status: res.status, values: [], error: errText };
+  }
+  const data = await res.json();
+  return { ok: true, status: 200, values: data.values || [] };
+};
+
 const sheetsBatchGetValues = async (
   spreadsheetId: string,
   rawRanges: string[],
@@ -353,8 +386,9 @@ const sheetsAppendValues = async (
     const errText = await res.text();
     return { ok: false, status: res.status, error: errText };
   }
+  const data = await res.json();
   invalidateSpreadsheetCache(spreadsheetId);
-  return { ok: true, status: 200 };
+  return { ok: true, status: 200, updatedRange: data?.updates?.updatedRange };
 };
 
 const sheetsUpdateValues = async (
@@ -895,6 +929,149 @@ export const appendJobToSheet = async (
   }
 };
 
+const parseMonthYearParts = (callDate: string): { monthYear: string; monthNumStr: string; yearStr: string } => {
+  const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+  if (callDate && callDate.includes('-')) {
+    const parts = callDate.split('-');
+    if (parts.length === 3) {
+      const year = parseInt(parts[0], 10);
+      const monthIdx = parseInt(parts[1], 10) - 1;
+      if (!isNaN(year) && !isNaN(monthIdx) && monthIdx >= 0 && monthIdx < 12) {
+        return {
+          monthYear: `${months[monthIdx]}${year}`,
+          monthNumStr: String(monthIdx + 1).padStart(2, '0'),
+          yearStr: String(year).slice(-2)
+        };
+      }
+    }
+  }
+  const dateObj = new Date(callDate || Date.now());
+  const safeDate = isNaN(dateObj.getTime()) ? new Date() : dateObj;
+  const year = safeDate.getFullYear();
+  const monthIdx = safeDate.getMonth();
+  return {
+    monthYear: `${months[monthIdx]}${year}`,
+    monthNumStr: String(monthIdx + 1).padStart(2, '0'),
+    yearStr: String(year).slice(-2)
+  };
+};
+
+const normalizeJobNumKey = (val: any): string =>
+  String(val ?? '').trim().replace(/^0+(?=\d)/, '');
+
+const computeNextJobNumberFromColA = (
+  rowsA: any[][],
+  monthNumStr: string,
+  yearStr: string,
+  excludeSheetRow?: number
+): string => {
+  let maxSeq = 0;
+  const used = new Set<string>();
+  for (let i = 0; i < rowsA.length; i++) {
+    const sheetRow = i + 2;
+    if (excludeSheetRow && sheetRow === excludeSheetRow) continue;
+    const rawVal = rowsA[i]?.[0] !== undefined && rowsA[i]?.[0] !== null ? String(rowsA[i][0]).trim() : '';
+    if (!rawVal) continue;
+    used.add(normalizeJobNumKey(rawVal));
+    const seq = extractSequenceNumber(rawVal);
+    if (seq > maxSeq) maxSeq = seq;
+  }
+  let nextSeq = maxSeq + 1;
+  let candidate = `${String(nextSeq).padStart(2, '0')}${monthNumStr}${yearStr}`;
+  while (used.has(normalizeJobNumKey(candidate))) {
+    nextSeq += 1;
+    candidate = `${String(nextSeq).padStart(2, '0')}${monthNumStr}${yearStr}`;
+  }
+  return candidate;
+};
+
+/**
+ * Atomically assigns a unique sequential Job Number at save time and appends the job row
+ * without risking duplicate Job Numbers or lost rows when multiple users open New Job Entry simultaneously.
+ */
+export const appendJobAtomicToSheet = async (
+  spreadsheetId: string,
+  job: ServiceJob,
+  accessToken: string
+): Promise<ServiceJob> => {
+  await ensureBillingContactHeadersAllMonths(spreadsheetId, accessToken);
+  const { monthYear, monthNumStr, yearStr } = parseMonthYearParts(job.callDate);
+  const baseRowValues = mapJobToRow({ ...job, jobNumber: '' });
+
+  // Bridge / Service Account path: uses server-side FIFO mutex lock (or Apps Script LockService)
+  // + fresh Column A read + post-write collision check & self-healing.
+  if (shouldUseBridge(accessToken)) {
+    const res = await callGoogleBridge<{ jobNumber: string; monthYear: string; rowNumber?: number | null }>(
+      'appendJobAtomic',
+      {
+        spreadsheetId,
+        monthYear,
+        callDate: job.callDate,
+        rowValues: baseRowValues,
+        headers: HEADERS
+      }
+    );
+    if (!res.ok || !res.data?.jobNumber) {
+      throw new Error(`Failed to save job log to Google Sheets: ${res.error || `Code: ${res.status}`}`);
+    }
+    invalidateSpreadsheetCache(spreadsheetId);
+    return { ...job, jobNumber: String(res.data.jobNumber) };
+  }
+
+  // Direct OAuth fallback path: fresh read (no cache) + INSERT_ROWS + post-write collision self-healing
+  let colARes = await sheetsGetValuesFresh(spreadsheetId, `${monthYear}!A2:A`, accessToken);
+  if (!colARes.ok && (colARes.status === 400 || colARes.status === 404)) {
+    await sheetsAddSheet(spreadsheetId, monthYear, accessToken);
+    await sheetsUpdateValues(spreadsheetId, `${monthYear}!A1:AY1`, [HEADERS], accessToken);
+    colARes = { ok: true, status: 200, values: [] };
+  } else if (!colARes.ok) {
+    throw new Error(`Failed to read latest Job Number from Google Sheets: ${colARes.error || `Code: ${colARes.status}`}`);
+  }
+
+  let assignedJobNumber = computeNextJobNumberFromColA(colARes.values || [], monthNumStr, yearStr);
+  baseRowValues[0] = assignedJobNumber;
+
+  const appendRes = await sheetsAppendValues(spreadsheetId, `${monthYear}!A1`, [baseRowValues], accessToken);
+  if (!appendRes.ok) {
+    throw new Error(`Failed to save job log to Google Sheets: ${appendRes.error || `Code: ${appendRes.status}`}`);
+  }
+
+  const rowMatch = appendRes.updatedRange?.match(/![A-Za-z]+(\d+)/);
+  const myRowNumber = rowMatch ? parseInt(rowMatch[1], 10) : null;
+
+  if (myRowNumber && !isNaN(myRowNumber)) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const verify = await sheetsGetValuesFresh(spreadsheetId, `${monthYear}!A2:A`, accessToken);
+      if (!verify.ok) break;
+      const rowsA = verify.values || [];
+      const targetNorm = normalizeJobNumKey(assignedJobNumber);
+      const matchingRows: number[] = [];
+      for (let i = 0; i < rowsA.length; i++) {
+        const val = rowsA[i]?.[0] !== undefined && rowsA[i]?.[0] !== null ? String(rowsA[i][0]).trim() : '';
+        if (val && normalizeJobNumKey(val) === targetNorm) {
+          matchingRows.push(i + 2);
+        }
+      }
+
+      if (matchingRows.length <= 1 || matchingRows[0] === myRowNumber) {
+        break;
+      }
+
+      assignedJobNumber = computeNextJobNumberFromColA(rowsA, monthNumStr, yearStr, myRowNumber);
+      const fixRes = await sheetsUpdateValues(
+        spreadsheetId,
+        `${monthYear}!A${myRowNumber}`,
+        [[assignedJobNumber]],
+        accessToken
+      );
+      if (!fixRes.ok) break;
+    }
+  }
+
+  invalidateSpreadsheetCache(spreadsheetId);
+  return { ...job, jobNumber: assignedJobNumber };
+};
+
 /**
  * Updates an existing job row in the correct month's sheet.
  */
@@ -1006,8 +1183,10 @@ export const generateNextJobNumber = async (
 
   const monthYear = getMonthYearFromDate(callDate); // "JAN2026"
 
-  // 1. Fetch latest from spreadsheet
-  const existingJobs = await fetchMonthlyJobs(spreadsheetId, monthYear, accessToken);
+  // 1. Always fetch latest Column A directly from spreadsheet (bypass read cache)
+  const colARes = await sheetsGetValuesFresh(spreadsheetId, `${monthYear}!A2:A`, accessToken);
+  const existingJobNums = (colARes.ok ? colARes.values : []).map(r => (r?.[0] ? String(r[0]) : ''));
+  const existingJobs: Array<{ jobNumber: string }> = existingJobNums.map(jobNumber => ({ jobNumber }));
   
   // 2. Combine spreadsheet jobs with local unsaved state jobs to avoid race condition/propagation latency
   const allJobs = [...existingJobs];

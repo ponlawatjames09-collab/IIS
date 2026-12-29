@@ -602,7 +602,8 @@ export default function JobTracker({
                     </tr>
                   ) : (
                     filteredJobs.map((job, idx) => {
-                      const originalIndex = jobs.findIndex(j => j.jobNumber === job.jobNumber);
+                      const refIdx = jobs.indexOf(job);
+                      const originalIndex = refIdx !== -1 ? refIdx : jobs.findIndex(j => j.jobNumber === job.jobNumber);
 
                       return (
                         <tr key={`${job.jobNumber || 'job'}-${idx}`} className="hover:bg-slate-50/75 transition-colors">

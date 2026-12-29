@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Calendar, Tag, HardDrive, Clipboard, User, Phone, CheckSquare, DollarSign, Wrench, RefreshCw, AlertCircle, Sparkles, Clock } from 'lucide-react';
 import { ServiceJob, SystemSettings } from '../types';
 import { normalize24hTime } from '../sheetsService';
@@ -6,7 +6,7 @@ import { normalize24hTime } from '../sheetsService';
 interface JobFormProps {
   settings: SystemSettings;
   onSaveJob: (job: ServiceJob) => Promise<any>;
-  onCalculateJobNumber: (date: string) => Promise<string>;
+  onCalculateJobNumber?: (date: string) => Promise<string>;
   editingJob?: ServiceJob | null;
   onCancelEdit?: () => void;
   prefillData?: Partial<ServiceJob>;
@@ -62,8 +62,8 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
     billingOfficerPhone: ''
   });
 
-  const [isGeneratingNum, setIsGeneratingNum] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const isSubmittingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -72,16 +72,16 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
     if (editingJob) {
       setFormData(editingJob);
     } else if (prefillData) {
-      setFormData(prev => ({...prev, ...prefillData}));
+      setFormData(prev => ({ ...prev, ...prefillData, jobNumber: '' }));
     } else {
       resetForm();
     }
   }, [editingJob, prefillData]);
 
-  // Handle Call Date changed -> Auto-Update Service Date & Calculate next Job Number
-  const handleCallDateChange = async (dateVal: string) => {
+  // Handle Call Date changed -> Auto-Update Service Date (Job Number is assigned atomically at Save time)
+  const handleCallDateChange = (dateVal: string) => {
     if (!dateVal) return;
-    
+
     // Auto sync service date if it wasn't manually altered
     const shouldSyncServiceDate = formData.serviceDate === formData.callDate;
 
@@ -90,31 +90,7 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
       callDate: dateVal,
       serviceDate: shouldSyncServiceDate ? dateVal : prev.serviceDate || dateVal
     }));
-
-    if (!editingJob && settings.spreadsheetId) {
-      setIsGeneratingNum(true);
-      try {
-        const nextJobNum = await onCalculateJobNumber(dateVal);
-        setFormData(prev => ({ ...prev, jobNumber: nextJobNum }));
-      } catch (err: any) {
-        // Suppress console.error if it's a 401 (auth) or handle gracefully
-        if (err.message && err.message.includes('401')) {
-          // It will be handled globally or we can just ignore it here since saving will also fail
-        } else {
-          console.warn("Failed to generate job number:", err);
-        }
-      } finally {
-        setIsGeneratingNum(false);
-      }
-    }
   };
-
-  // Run on mount to initialize first Job Number
-  useEffect(() => {
-    if (!editingJob && settings.spreadsheetId && formData.callDate) {
-      handleCallDateChange(formData.callDate);
-    }
-  }, [settings.spreadsheetId]);
 
   const resetForm = () => {
     const today = new Date().toISOString().split('T')[0];
@@ -158,8 +134,6 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
     });
     setErrorMsg(null);
     setSuccessMsg(null);
-    // recalculate for the reset date
-    handleCallDateChange(today);
   };
 
   const handleInputChange = (field: keyof ServiceJob, val: any) => {
@@ -195,12 +169,14 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
+
     setErrorMsg(null);
     setSuccessMsg(null);
 
     // Form Validations
-    if (!formData.jobNumber) {
-      setErrorMsg("Job Number is required. Please check your Google Spreadsheet connection.");
+    if (editingJob && !formData.jobNumber) {
+      setErrorMsg("Job Number is required for editing an existing record.");
       return;
     }
     if (!formData.hospitalName) {
@@ -216,6 +192,7 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
       return;
     }
 
+    isSubmittingRef.current = true;
     setIsSaving(true);
     try {
       const isInvoiceEligible =
@@ -224,6 +201,7 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
 
       const jobDataToSave: ServiceJob = {
         ...(formData as ServiceJob),
+        jobNumber: editingJob ? (formData.jobNumber || '') : '',
         invoiceNumber: isInvoiceEligible ? (formData.invoiceNumber || '').trim() : '',
         contractNumber: isInvoiceEligible ? (formData.contractNumber || '').trim() : '',
         billingOfficerName: isInvoiceEligible ? (formData.billingOfficerName || '').trim() : '',
@@ -246,6 +224,7 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
     } catch (err: any) {
       setErrorMsg(`Failed to save job record: ${err.message || err}`);
     } finally {
+      isSubmittingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -324,7 +303,7 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
               </div>
             </div>
 
-            {/* Job Number (Auto) */}
+            {/* Job Number (Assigned Atomically at Save Time) */}
             <div>
               <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Job Number (เลขที่ใบงาน)</label>
               <div className="relative">
@@ -332,14 +311,19 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
                   type="text"
                   readOnly
                   disabled
-                  value={formData.jobNumber || ''}
-                  placeholder={isGeneratingNum ? "Calculating..." : "Auto-Generated ID"}
-                  className="w-full px-2.5 min-h-[44px] md:min-h-0 py-2 md:py-1.5 text-sm md:text-xs bg-slate-100 border border-slate-300 rounded text-xs font-mono font-bold text-slate-600 cursor-not-allowed"
+                  value={editingJob ? (formData.jobNumber || '') : ''}
+                  placeholder={editingJob ? '' : 'กำหนดอัตโนมัติเมื่อกด Save'}
+                  className="w-full px-2.5 min-h-[44px] md:min-h-0 py-2 md:py-1.5 text-sm md:text-xs bg-slate-100 border border-slate-300 rounded font-mono font-bold text-slate-600 cursor-not-allowed placeholder:font-sans placeholder:font-medium placeholder:text-slate-500"
                 />
-                {isGeneratingNum && (
+                {isSaving && !editingJob && (
                   <RefreshCw className="absolute right-2.5 top-2 w-3.5 h-3.5 text-blue-500 animate-spin" />
                 )}
               </div>
+              {!editingJob && (
+                <p className="text-[10px] text-slate-500 mt-1">
+                  ไม่จองเลขล่วงหน้า · ออกเลขและล็อกลำดับไม่ซ้ำตอนกด Save to Google Sheet
+                </p>
+              )}
             </div>
 
           </div>
@@ -1073,7 +1057,7 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
 
           <button
             type="submit"
-            disabled={isSaving || isGeneratingNum}
+            disabled={isSaving}
             className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold min-h-[44px] md:min-h-0 py-2.5 md:py-1.5 px-4 rounded cursor-pointer transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-50 text-sm md:text-xs"
             id="btn-save-job"
           >

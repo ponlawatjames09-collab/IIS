@@ -3,7 +3,7 @@ import { User } from 'firebase/auth';
 import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle, PackageCheck, Download, Mail, ExternalLink } from 'lucide-react';
 import { initAuth, googleSignIn, handleSignOut, getAccessToken } from './firebase';
 import { ServiceJob, SystemSettings, CMStatusRecord } from './types';
-import { fetchMonthlyJobs, fetchYearlyJobs, appendJobToSheet, updateJobInSheet, generateNextJobNumber, ensureBillingContactHeadersAllMonths, ensure2027MonthlySheetsAndHeaders, MONTHS_2026, MONTHS_2027 } from './sheetsService';
+import { fetchMonthlyJobs, fetchYearlyJobs, appendJobAtomicToSheet, updateJobInSheet, generateNextJobNumber, getMonthYearFromDate, ensureBillingContactHeadersAllMonths, ensure2027MonthlySheetsAndHeaders, MONTHS_2026, MONTHS_2027 } from './sheetsService';
 import { BRIDGE_TOKEN_SENTINEL, isBridgeToken, setGoogleBridgeConfig } from './googleBridgeClient';
 
 // Import our modular components
@@ -218,6 +218,7 @@ export default function App() {
   const [yearlyJobs, setYearlyJobs] = useState<ServiceJob[]>([]);
   const [isFetchingJobs, setIsFetchingJobs] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [lastSavedNotice, setLastSavedNotice] = useState<string | null>(null);
 
   // Selected Active month/tab
   const [activeMonthYear, setActiveMonthYear] = useState<string>(() => {
@@ -655,13 +656,43 @@ export default function App() {
       }
     } else {
       try {
-        const freshJobNumber = await generateNextJobNumber(settings.spreadsheetId, job.callDate, effectiveToken, jobs);
-        const jobWithFreshNumber = { ...job, jobNumber: freshJobNumber };
+        const jobWithFreshNumber = await appendJobAtomicToSheet(settings.spreadsheetId, job, effectiveToken);
+        const savedMonthYear = getMonthYearFromDate(jobWithFreshNumber.callDate);
+        const savedYear = savedMonthYear.slice(-4);
 
-        await appendJobToSheet(settings.spreadsheetId, jobWithFreshNumber, effectiveToken);
+        // Reload live rows from Google Sheets so concurrent saves from other users stay in exact row order
+        if (activeMonthYear === savedMonthYear) {
+          const refreshed = await fetchMonthlyJobs(settings.spreadsheetId, savedMonthYear, effectiveToken).catch(() => null);
+          if (refreshed) {
+            setJobs(refreshed);
+          } else {
+            setJobs(prev => [...prev, jobWithFreshNumber]);
+          }
+        } else if (activeMonthYear === `YEARLY${savedYear}`) {
+          const refreshedYearly = await fetchYearlyJobs(settings.spreadsheetId, effectiveToken, savedYear).catch(() => null);
+          if (refreshedYearly) {
+            setJobs(refreshedYearly);
+          } else {
+            setJobs(prev => [...prev, jobWithFreshNumber]);
+          }
+        } else {
+          // Keep current view consistent; inform user which month tab received the job
+          setJobs(prev => prev);
+        }
 
-        setJobs(prev => [...prev, jobWithFreshNumber]);
-        setYearlyJobs(prev => [...prev, jobWithFreshNumber]);
+        setYearlyJobs(prev => {
+          const exists = prev.some(
+            j => j.jobNumber === jobWithFreshNumber.jobNumber && j.callDate === jobWithFreshNumber.callDate
+          );
+          return exists ? prev : [...prev, jobWithFreshNumber];
+        });
+
+        setLastSavedNotice(`บันทึกงานสำเร็จ! ได้รับเลขที่ใบงาน #${jobWithFreshNumber.jobNumber} (แผ่นงาน ${savedMonthYear})`);
+        setTimeout(() => {
+          setLastSavedNotice(prev =>
+            prev && prev.includes(`#${jobWithFreshNumber.jobNumber}`) ? null : prev
+          );
+        }, 8000);
 
         triggerLineNotification(jobWithFreshNumber, `Job logs created: #${jobWithFreshNumber.jobNumber}`);
         setActiveTab('tracker');
@@ -1162,6 +1193,22 @@ export default function App() {
                   เปิดหน้า System Connections
                 </button>
               </div>
+            </div>
+          )}
+
+          {lastSavedNotice && (
+            <div className="mx-3 md:mx-4 mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2 text-emerald-800 font-semibold">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{lastSavedNotice}</span>
+              </div>
+              <button
+                onClick={() => setLastSavedNotice(null)}
+                className="p-1 text-emerald-700 hover:bg-emerald-100 rounded cursor-pointer"
+                aria-label="Close notification"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
 
