@@ -10,9 +10,11 @@ interface JobFormProps {
   editingJob?: ServiceJob | null;
   onCancelEdit?: () => void;
   prefillData?: Partial<ServiceJob>;
+  defaultEngineerName?: string;
 }
 
-export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, editingJob, onCancelEdit, prefillData }: JobFormProps) {
+export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, editingJob, onCancelEdit, prefillData, defaultEngineerName }: JobFormProps) {
+  const initialEngineer = defaultEngineerName && defaultEngineerName.trim() ? defaultEngineerName.trim() : '-- Select --';
   const [formData, setFormData] = useState<Partial<ServiceJob>>({
     jobNumber: '',
     callDate: new Date().toISOString().split('T')[0],
@@ -30,7 +32,7 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
     customerName: '',
     customerPhone: '',
     buildingFloor: '',
-    engineerName: '-- Select --',
+    engineerName: initialEngineer,
     engineer2: '-- Select --',
     engineer3: '-- Select --',
     engineer4: '-- Select --',
@@ -72,11 +74,18 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
     if (editingJob) {
       setFormData(editingJob);
     } else if (prefillData) {
-      setFormData(prev => ({ ...prev, ...prefillData, jobNumber: '' }));
+      setFormData(prev => ({
+        ...prev,
+        ...prefillData,
+        engineerName: prefillData.engineerName && prefillData.engineerName !== '-- Select --'
+          ? prefillData.engineerName
+          : initialEngineer,
+        jobNumber: ''
+      }));
     } else {
       resetForm();
     }
-  }, [editingJob, prefillData]);
+  }, [editingJob, prefillData, initialEngineer]);
 
   // Handle Call Date changed -> Auto-Update Service Date (Job Number is assigned atomically at Save time)
   const handleCallDateChange = (dateVal: string) => {
@@ -112,7 +121,7 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
       customerName: '',
       customerPhone: '',
       buildingFloor: '',
-      engineerName: '-- Select --',
+      engineerName: initialEngineer,
       serviceDate: today,
       warrantyStatus: '-- Select --',
       remark: '',
@@ -882,7 +891,10 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
                   className="w-full px-2 min-h-[44px] md:min-h-0 py-2 md:py-1.5 text-sm md:text-xs bg-white border border-slate-300 rounded text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
                 >
                   <option value="">-- Select --</option>
-                  {settings.engineers.map((eng) => (
+                  {(defaultEngineerName && defaultEngineerName.trim() && !settings.engineers.includes(defaultEngineerName.trim())
+                    ? [defaultEngineerName.trim(), ...settings.engineers]
+                    : settings.engineers
+                  ).map((eng) => (
                     <option key={eng} value={eng}>{eng}</option>
                   ))}
                 </select>

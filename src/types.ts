@@ -75,6 +75,15 @@ export interface SystemSettings {
   pmAssignments?: Record<string, string>;
 }
 
+export type UserPrivilege = 'admin' | 'executive';
+
+export interface AuthenticatedEngineer {
+  engineerName: string;
+  email: string;
+  privilege: UserPrivilege;
+  needsPinChange?: boolean;
+}
+
 export interface CMStatusRecord {
   dateTime?: string;
   hospital: string;

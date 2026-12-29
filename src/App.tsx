@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { User } from 'firebase/auth';
-import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle, PackageCheck, Download, Mail, ExternalLink } from 'lucide-react';
+import { Activity, LayoutDashboard, Users, UserCheck, FileSpreadsheet, ClipboardList, Settings as SettingsIcon, LogOut, Database, AlertCircle, Sparkles, RefreshCw, ChevronDown, CheckCircle2, CalendarDays, FormInput, ListTodo, Wrench, PhoneCall, DollarSign, FileText, TrendingUp, MapPin, Link2, Menu, X, LayoutGrid, PlusCircle, PackageCheck, Download, Mail, ExternalLink, Lock } from 'lucide-react';
 import { initAuth, googleSignIn, handleSignOut, getAccessToken } from './firebase';
-import { ServiceJob, SystemSettings, CMStatusRecord } from './types';
+import { ServiceJob, SystemSettings, CMStatusRecord, AuthenticatedEngineer } from './types';
 import { fetchMonthlyJobs, fetchYearlyJobs, appendJobAtomicToSheet, updateJobInSheet, generateNextJobNumber, getMonthYearFromDate, ensureBillingContactHeadersAllMonths, ensure2027MonthlySheetsAndHeaders, MONTHS_2026, MONTHS_2027 } from './sheetsService';
 import { BRIDGE_TOKEN_SENTINEL, isBridgeToken, setGoogleBridgeConfig } from './googleBridgeClient';
 
@@ -24,6 +24,8 @@ import PMServiceTab from './components/PMServiceTab';
 import EngineerAvailabilityView from './components/EngineerAvailabilityView';
 import ThailandHospitalMapView from './components/ThailandHospitalMapView';
 import ServiceReportDashboard from './components/ServiceReportDashboard';
+import ServiceReportPinGate from './components/ServiceReportPinGate';
+import LoginScreen from './components/LoginScreen';
 import IRRSView from './components/IRRSView';
 import SoftwareDownloadView from './components/SoftwareDownloadView';
 
@@ -129,8 +131,63 @@ export default function App() {
     return 'dashboard';
   });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthenticatedEngineer | null>(null);
+  const [authSessionToken, setAuthSessionToken] = useState<string | null>(null);
+  const [isServiceReportUnlocked, setIsServiceReportUnlocked] = useState(false);
+  const [isSettingsUnlocked, setIsSettingsUnlocked] = useState(false);
+
+  const isExecutive = authUser?.privilege === 'executive';
+  const isAllowedTab = (tab: AppTab): boolean => {
+    if (isExecutive) {
+      return tab === 'dashboard' || tab === 'service-report';
+    }
+    return true;
+  };
+
+  // Re-lock PIN-protected tabs whenever leaving them so every visit requires the 6-digit PIN
+  useEffect(() => {
+    if (activeTab !== 'service-report' && isServiceReportUnlocked) {
+      setIsServiceReportUnlocked(false);
+    }
+    if (activeTab !== 'settings' && isSettingsUnlocked) {
+      setIsSettingsUnlocked(false);
+    }
+  }, [activeTab, isServiceReportUnlocked, isSettingsUnlocked]);
+
+  // Enforce executive role restriction on activeTab
+  useEffect(() => {
+    if (authUser && isExecutive && activeTab !== 'dashboard' && activeTab !== 'service-report') {
+      setActiveTab('dashboard');
+    }
+  }, [authUser, isExecutive, activeTab]);
+
+  const handleEngineerLoginSuccess = (loggedUser: AuthenticatedEngineer, token: string) => {
+    setAuthUser(loggedUser);
+    setAuthSessionToken(token);
+    setIsServiceReportUnlocked(false);
+    setIsSettingsUnlocked(false);
+    setIsMobileMenuOpen(false);
+    if (loggedUser.privilege === 'executive') {
+      setIsStandaloneIrrsReturn(false);
+      setActiveTab('dashboard');
+    }
+  };
+
+  const handleEngineerLogout = () => {
+    void fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    setAuthUser(null);
+    setAuthSessionToken(null);
+    setIsServiceReportUnlocked(false);
+    setIsSettingsUnlocked(false);
+    setIsMobileMenuOpen(false);
+    setEditingJob(null);
+    setEditingJobIndex(null);
+    setPrefillPMData(undefined);
+    setActiveTab('dashboard');
+  };
 
   const navigateToTab = (tab: AppTab, options?: { clearPrefill?: boolean }) => {
+    if (!isAllowedTab(tab)) return;
     setEditingJob(null);
     setEditingJobIndex(null);
     if (options?.clearPrefill) setPrefillPMData(undefined);
@@ -397,29 +454,33 @@ export default function App() {
   const isBridgeReady = Boolean(bridgeStatus.configured || settings.gasWebAppUrl);
   const effectiveToken: string | null = accessToken || (isBridgeReady ? BRIDGE_TOKEN_SENTINEL : null);
 
-  // Fetch jobs when Month or Spreadsheet ID or Bridge/Token changes (skip while in fast standalone QR scan-return view)
+  // Fetch jobs when authenticated and Month or Spreadsheet ID or Bridge/Token changes (skip while in fast standalone QR scan-return view)
   useEffect(() => {
-    if (isStandaloneIrrsReturn) return;
+    if (!authUser || !authSessionToken || isStandaloneIrrsReturn) return;
     if (effectiveToken && settings.spreadsheetId) {
       loadJobs();
     } else {
       setJobs([]);
     }
-  }, [activeMonthYear, settings.spreadsheetId, effectiveToken, isStandaloneIrrsReturn]);
+  }, [authUser, authSessionToken, activeMonthYear, settings.spreadsheetId, effectiveToken, isStandaloneIrrsReturn]);
 
   useEffect(() => {
-    if (isStandaloneIrrsReturn) return;
+    if (!authUser || !authSessionToken || isStandaloneIrrsReturn) return;
     if (effectiveToken && settings.spreadsheetId) {
-      ensureBillingContactHeadersAllMonths(settings.spreadsheetId, effectiveToken);
-      ensure2027MonthlySheetsAndHeaders(settings.spreadsheetId, effectiveToken)
-        .catch((err) => console.warn('Auto 2027 sheet provision warning:', err))
-        .finally(() => {
-          loadYearlyJobs();
-        });
+      if (authUser.privilege === 'admin') {
+        ensureBillingContactHeadersAllMonths(settings.spreadsheetId, effectiveToken);
+        ensure2027MonthlySheetsAndHeaders(settings.spreadsheetId, effectiveToken)
+          .catch((err) => console.warn('Auto 2027 sheet provision warning:', err))
+          .finally(() => {
+            loadYearlyJobs();
+          });
+      } else {
+        loadYearlyJobs();
+      }
     } else {
       setYearlyJobs([]);
     }
-  }, [settings.spreadsheetId, effectiveToken, isStandaloneIrrsReturn]);
+  }, [authUser, authSessionToken, settings.spreadsheetId, effectiveToken, isStandaloneIrrsReturn]);
 
   const loadYearlyJobs = async () => {
     if (!effectiveToken || !settings.spreadsheetId) return;
@@ -767,7 +828,12 @@ export default function App() {
     }
   };
 
-  if (isStandaloneIrrsReturn && initialIrrsScanId) {
+  // Require Engineer PIN Login before entering the IIS Service portal
+  if (!authUser || !authSessionToken) {
+    return <LoginScreen onLoginSuccess={handleEngineerLoginSuccess} />;
+  }
+
+  if (isStandaloneIrrsReturn && initialIrrsScanId && !isExecutive) {
     return (
       <IRRSView
         settings={settings}
@@ -780,22 +846,54 @@ export default function App() {
     );
   }
 
+  const visibleMobileMenuGroups = isExecutive
+    ? [
+        {
+          title: 'ภาพรวมและรายงาน',
+          items: MOBILE_MENU_GROUPS[0].items.filter(
+            (item) => item.id === 'dashboard' || item.id === 'service-report'
+          )
+        }
+      ]
+    : MOBILE_MENU_GROUPS;
+
   return (
     <div id="app-shell" className="h-dvh bg-slate-950 flex font-sans overflow-hidden">
       
       {/* DESKTOP SIDEBAR */}
       <aside className="hidden md:flex w-64 bg-slate-900 border-r border-slate-800 flex-col shrink-0">
-        <div className="p-4 border-b border-slate-800 flex items-center gap-3">
-          <div className="w-9 h-9 bg-white rounded-full flex items-center justify-center shadow-lg shadow-amber-500/15 overflow-hidden shrink-0 p-0.5">
-            <img
-              src="/assets/aistudio/Image_1_2314e76e"
-              alt="IIS Logo"
-              className="w-full h-full object-contain rounded-full"
-            />
+        <div className="p-4 border-b border-slate-800 space-y-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 bg-white rounded-full flex items-center justify-center shadow-lg shadow-amber-500/15 overflow-hidden shrink-0 p-0.5">
+              <img
+                src="/assets/aistudio/Image_1_2314e76e"
+                alt="IIS Logo"
+                className="w-full h-full object-contain rounded-full"
+              />
+            </div>
+            <div className="min-w-0">
+              <h1 className="font-bold text-slate-100 leading-tight">IIS Service</h1>
+              <p className="text-[10px] text-slate-400 font-mono truncate">Innovative Imaging Systems</p>
+            </div>
           </div>
-          <div>
-            <h1 className="font-bold text-slate-100 leading-tight">IIS Service</h1>
-            <p className="text-[10px] text-slate-400 font-mono">Innovative Imaging Systems</p>
+
+          {/* Logged-in Engineer Profile directly below logo */}
+          <div className="rounded-lg bg-slate-800/80 border border-slate-700/80 px-2.5 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-100 truncate">{authUser.engineerName}</p>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
+                  isExecutive
+                    ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
+                    : 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
+                }`}
+              >
+                {authUser.privilege}
+              </span>
+            </div>
+            <p className="text-[10px] text-slate-400 truncate mt-0.5" title={authUser.email}>
+              {authUser.email || 'ไม่ระบุอีเมล'}
+            </p>
           </div>
         </div>
 
@@ -817,15 +915,22 @@ export default function App() {
 
             <button
               onClick={() => { setEditingJob(null); setEditingJobIndex(null); setActiveTab('service-report'); }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded text-xs font-semibold transition-all cursor-pointer ${
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded text-xs font-semibold transition-all cursor-pointer ${
                 activeTab === 'service-report' 
                   ? 'bg-blue-600 text-white shadow-sm font-bold' 
                   : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
               }`}
             >
-              <FileSpreadsheet className="w-4 h-4 shrink-0 text-emerald-400" />
-              <span>Service Report (สรุปงานช่าง)</span>
+              <span className="flex items-center gap-2.5 min-w-0">
+                <FileSpreadsheet className="w-4 h-4 shrink-0 text-emerald-400" />
+                <span className="truncate">Service Report (สรุปงานช่าง)</span>
+              </span>
+              {!isServiceReportUnlocked && (
+                <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'service-report' ? 'text-white/80' : 'text-slate-500'}`} />
+              )}
             </button>
+            {!isExecutive && (
+              <>
             <button
               onClick={() => { setEditingJob(null); setEditingJobIndex(null); setActiveTab('today-operations'); }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded text-xs font-semibold transition-all cursor-pointer ${
@@ -1023,41 +1128,57 @@ export default function App() {
             <div className="px-3 pb-2 pt-4 text-[10px] font-bold text-slate-500 uppercase tracking-wider">System</div>
               <button
                 onClick={() => { setEditingJob(null); setEditingJobIndex(null); setActiveTab('settings'); }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded text-xs font-semibold transition-all cursor-pointer ${
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded text-xs font-semibold transition-all cursor-pointer ${
                   activeTab === 'settings' 
                     ? 'bg-blue-600 text-white shadow-sm font-bold' 
                     : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
                 }`}
                 id="tab-settings"
               >
-                <SettingsIcon className="w-4 h-4 shrink-0" />
-                <span>System Connections</span>
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <SettingsIcon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">System Connections</span>
+                </span>
+                {!isSettingsUnlocked && (
+                  <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'settings' ? 'text-white/80' : 'text-slate-500'}`} />
+                )}
               </button>
+              </>
+            )}
             </nav>
           </div>
 
           {/* SIDEBAR FOOTER ACTION */}
-          <div className="border-t border-slate-800 p-3">
-            {accessToken ? (
-              <button
-                onClick={handleLogout}
-                className="w-full flex items-center gap-2 px-3 py-2 rounded text-xs font-semibold text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 transition-all cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Sign Out Google</span>
-              </button>
-            ) : (
-              <button
-                onClick={() => setActiveTab('settings')}
-                className="w-full flex items-center justify-between px-3 py-2 rounded text-xs font-semibold text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 transition-all cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  <Link2 className="w-4 h-4 shrink-0" />
-                  <span>{isBridgeReady ? 'No-Login Bridge On' : 'Setup Sheet Bridge'}</span>
-                </span>
-                <span className={`w-2 h-2 rounded-full ${isBridgeReady ? 'bg-emerald-400' : 'bg-amber-400'}`}></span>
-              </button>
+          <div className="border-t border-slate-800 p-3 space-y-2">
+            {!isExecutive && (
+              accessToken ? (
+                <button
+                  onClick={handleLogout}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded text-xs font-semibold text-amber-400 hover:bg-amber-500/10 hover:text-amber-300 transition-all cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Disconnect Google OAuth</span>
+                </button>
+              ) : (
+                <button
+                  onClick={() => setActiveTab('settings')}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded text-xs font-semibold text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 transition-all cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Link2 className="w-4 h-4 shrink-0" />
+                    <span>{isBridgeReady ? 'No-Login Bridge On' : 'Setup Sheet Bridge'}</span>
+                  </span>
+                  <span className={`w-2 h-2 rounded-full ${isBridgeReady ? 'bg-emerald-400' : 'bg-amber-400'}`}></span>
+                </button>
+              )
             )}
+            <button
+              onClick={handleEngineerLogout}
+              className="w-full flex items-center gap-2 px-3 py-2 rounded text-xs font-semibold text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 transition-all cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span>ออกจากระบบ ({authUser.engineerName})</span>
+            </button>
           </div>
         </aside>
 
@@ -1186,12 +1307,14 @@ export default function App() {
                 >
                   ลองเชื่อมต่อใหม่
                 </button>
-                <button
-                  onClick={() => navigateToTab('settings')}
-                  className="px-2.5 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded text-[11px] cursor-pointer transition-colors"
-                >
-                  เปิดหน้า System Connections
-                </button>
+                {!isExecutive && (
+                  <button
+                    onClick={() => navigateToTab('settings')}
+                    className="px-2.5 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded text-[11px] cursor-pointer transition-colors"
+                  >
+                    เปิดหน้า System Connections
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -1223,28 +1346,51 @@ export default function App() {
                 accessToken={effectiveToken}
                 activeMonthYear={activeMonthYear}
                 onMonthChange={setActiveMonthYear}
-                onNavigateToTab={setActiveTab}
+                onNavigateToTab={navigateToTab}
               />
             )}
             {activeTab === 'service-report' && (
-              <ServiceReportDashboard
-                jobs={jobs}
-                yearlyJobs={yearlyJobs}
-                settings={settings}
-                accessToken={effectiveToken}
-                activeMonthYear={activeMonthYear}
-                onMonthChange={setActiveMonthYear}
-                onNavigateToTab={setActiveTab}
-              />
+              isServiceReportUnlocked ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 text-xs">
+                    <div className="flex items-center gap-2 text-emerald-800 font-semibold min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="truncate">ปลดล็อกหน้า Service Report (สรุปงานช่าง) แล้ว</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsServiceReportUnlocked(false)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white hover:bg-slate-50 border border-emerald-200 text-slate-700 font-bold text-[11px] cursor-pointer transition-colors shrink-0"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-slate-500" />
+                      <span>ล็อกหน้านี้</span>
+                    </button>
+                  </div>
+                  <ServiceReportDashboard
+                    jobs={jobs}
+                    yearlyJobs={yearlyJobs}
+                    settings={settings}
+                    accessToken={effectiveToken}
+                    activeMonthYear={activeMonthYear}
+                    onMonthChange={setActiveMonthYear}
+                    onNavigateToTab={navigateToTab}
+                  />
+                </div>
+              ) : (
+                <ServiceReportPinGate
+                  onUnlock={() => setIsServiceReportUnlocked(true)}
+                  onCancel={() => navigateToTab('dashboard')}
+                />
+              )
             )}
-            {activeTab === 'today-operations' && (
+            {activeTab === 'today-operations' && !isExecutive && (
               <TodayDashboard 
                 settings={settings}
                 accessToken={effectiveToken}
               />
             )}
 
-            {activeTab === 'engineer-availability' && (
+            {activeTab === 'engineer-availability' && !isExecutive && (
               <EngineerAvailabilityView
                 settings={settings}
                 accessToken={effectiveToken}
@@ -1262,7 +1408,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'form' && (
+            {activeTab === 'form' && !isExecutive && (
               <JobForm
                 settings={settings}
                 onSaveJob={handleSaveJob}
@@ -1270,10 +1416,11 @@ export default function App() {
                 editingJob={editingJob}
                 onCancelEdit={cancelEdit}
                 prefillData={prefillPMData}
+                defaultEngineerName={authUser.engineerName}
               />
             )}
 
-            {activeTab === 'tracker' && (
+            {activeTab === 'tracker' && !isExecutive && (
               <JobTracker
                 jobs={jobs}
                 settings={settings}
@@ -1284,7 +1431,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'cm-status' && (
+            {activeTab === 'cm-status' && !isExecutive && (
               <CMStatusView
                 settings={settings}
                 accessToken={effectiveToken}
@@ -1307,7 +1454,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'cm-oncall' && (
+            {activeTab === 'cm-oncall' && !isExecutive && (
               <CMOnCallServiceView
                 settings={settings}
                 accessToken={effectiveToken}
@@ -1331,7 +1478,7 @@ export default function App() {
             )}
 
 
-            {activeTab === 'pm-schedule' && (
+            {activeTab === 'pm-schedule' && !isExecutive && (
               <PMScheduleView
                 settings={settings}
                 accessToken={effectiveToken}
@@ -1342,17 +1489,17 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'billing' && (
+            {activeTab === 'billing' && !isExecutive && (
               <BillingSummary jobs={jobs} />
             )}
-            {activeTab === 'quotation-reader' && (
+            {activeTab === 'quotation-reader' && !isExecutive && (
               <QuotationReader 
                 settings={settings}
                 accessToken={effectiveToken}
               />
             )}
                       
-            {activeTab === 'pm-service' && (
+            {activeTab === 'pm-service' && !isExecutive && (
               <PMServiceTab
                 settings={settings}
                 accessToken={effectiveToken}
@@ -1361,14 +1508,14 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'dispatch-calendar' && (
+            {activeTab === 'dispatch-calendar' && !isExecutive && (
             <DispatchCalendarView 
               settings={settings}
               accessToken={effectiveToken}
             />
           )}
 
-          {activeTab === 'irrs' && (
+          {activeTab === 'irrs' && !isExecutive && (
             <IRRSView
               settings={settings}
               accessToken={effectiveToken}
@@ -1377,7 +1524,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'hospital-map' && (
+          {activeTab === 'hospital-map' && !isExecutive && (
             <ThailandHospitalMapView
               settings={settings}
               accessToken={effectiveToken}
@@ -1397,29 +1544,54 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'quotation-dashboard' && (
+          {activeTab === 'quotation-dashboard' && !isExecutive && (
               <QuotationDashboard 
                 settings={settings}
                 accessToken={effectiveToken}
               />
             )}
 
-          {activeTab === 'software-download' && (
+          {activeTab === 'software-download' && !isExecutive && (
             <SoftwareDownloadView accessToken={effectiveToken} />
           )}
 
 
-            {activeTab === 'settings' && (
-              <Settings
-                settings={settings}
-                accessToken={effectiveToken}
-                onUpdateSettings={handleUpdateSettings}
-                bridgeStatus={bridgeStatus}
-                onBridgeStatusChange={setBridgeStatus}
-                isOAuthSignedIn={Boolean(accessToken)}
-                onGoogleSignIn={handleLogin}
-                onGoogleSignOut={handleLogout}
-              />
+            {activeTab === 'settings' && !isExecutive && (
+              isSettingsUnlocked ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 text-xs">
+                    <div className="flex items-center gap-2 text-emerald-800 font-semibold min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="truncate">ปลดล็อกหน้า System Connections แล้ว</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsSettingsUnlocked(false)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white hover:bg-slate-50 border border-emerald-200 text-slate-700 font-bold text-[11px] cursor-pointer transition-colors shrink-0"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-slate-500" />
+                      <span>ล็อกหน้านี้</span>
+                    </button>
+                  </div>
+                  <Settings
+                    settings={settings}
+                    accessToken={effectiveToken}
+                    onUpdateSettings={handleUpdateSettings}
+                    bridgeStatus={bridgeStatus}
+                    onBridgeStatusChange={setBridgeStatus}
+                    isOAuthSignedIn={Boolean(accessToken)}
+                    onGoogleSignIn={handleLogin}
+                    onGoogleSignOut={handleLogout}
+                  />
+                </div>
+              ) : (
+                <ServiceReportPinGate
+                  title="System Connections"
+                  subtitle="กรุณากรอกรหัส PIN 6 หลัก เพื่อเข้าตั้งค่าการเชื่อมต่อระบบ"
+                  onUnlock={() => setIsSettingsUnlocked(true)}
+                  onCancel={() => navigateToTab('dashboard')}
+                />
+              )
             )}
 
           </div>
@@ -1446,10 +1618,10 @@ export default function App() {
         </div>
       </footer>
 
-      {/* MOBILE BOTTOM NAVIGATION (5 Thumb-Friendly Tabs) */}
+      {/* MOBILE BOTTOM NAVIGATION */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden grid grid-cols-5 bg-slate-900 border-t border-slate-800 text-slate-400 shrink-0 z-40 pb-safe"
+        className={`md:hidden grid ${isExecutive ? 'grid-cols-3' : 'grid-cols-5'} bg-slate-900 border-t border-slate-800 text-slate-400 shrink-0 z-40 pb-safe`}
       >
         <button
           type="button"
@@ -1462,33 +1634,37 @@ export default function App() {
           <span className="text-[10px] leading-tight mt-1 whitespace-nowrap">หน้าหลัก</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => navigateToTab('tracker')}
-          className={`flex flex-col items-center justify-center min-h-[58px] py-1.5 px-1 transition-colors cursor-pointer ${
-            activeTab === 'tracker' ? 'text-blue-400 font-bold' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <ListTodo className="w-5 h-5 shrink-0" />
-          <span className="text-[10px] leading-tight mt-1 whitespace-nowrap">ติดตามงาน</span>
-        </button>
+        {!isExecutive && (
+          <>
+            <button
+              type="button"
+              onClick={() => navigateToTab('tracker')}
+              className={`flex flex-col items-center justify-center min-h-[58px] py-1.5 px-1 transition-colors cursor-pointer ${
+                activeTab === 'tracker' ? 'text-blue-400 font-bold' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <ListTodo className="w-5 h-5 shrink-0" />
+              <span className="text-[10px] leading-tight mt-1 whitespace-nowrap">ติดตามงาน</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => navigateToTab('form', { clearPrefill: true })}
-          className={`flex flex-col items-center justify-center min-h-[58px] py-1 px-1 transition-colors cursor-pointer ${
-            activeTab === 'form' ? 'text-white font-bold' : 'text-slate-200'
-          }`}
-        >
-          <span
-            className={`w-9 h-9 rounded-xl flex items-center justify-center transition-transform active:scale-95 ${
-              activeTab === 'form' ? 'bg-blue-500 text-white shadow-md shadow-blue-500/30' : 'bg-blue-600 text-white'
-            }`}
-          >
-            <PlusCircle className="w-5 h-5 shrink-0" />
-          </span>
-          <span className="text-[10px] leading-tight mt-0.5 whitespace-nowrap">เปิดงาน</span>
-        </button>
+            <button
+              type="button"
+              onClick={() => navigateToTab('form', { clearPrefill: true })}
+              className={`flex flex-col items-center justify-center min-h-[58px] py-1 px-1 transition-colors cursor-pointer ${
+                activeTab === 'form' ? 'text-white font-bold' : 'text-slate-200'
+              }`}
+            >
+              <span
+                className={`w-9 h-9 rounded-xl flex items-center justify-center transition-transform active:scale-95 ${
+                  activeTab === 'form' ? 'bg-blue-500 text-white shadow-md shadow-blue-500/30' : 'bg-blue-600 text-white'
+                }`}
+              >
+                <PlusCircle className="w-5 h-5 shrink-0" />
+              </span>
+              <span className="text-[10px] leading-tight mt-0.5 whitespace-nowrap">เปิดงาน</span>
+            </button>
+          </>
+        )}
 
         <button
           type="button"
@@ -1501,18 +1677,29 @@ export default function App() {
           <span className="text-[10px] leading-tight mt-1 whitespace-nowrap">สรุปงาน</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setIsMobileMenuOpen(true)}
-          className={`flex flex-col items-center justify-center min-h-[58px] py-1.5 px-1 transition-colors cursor-pointer ${
-            isMobileMenuOpen || !['dashboard', 'tracker', 'form', 'service-report'].includes(activeTab)
-              ? 'text-blue-400 font-bold'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <LayoutGrid className="w-5 h-5 shrink-0" />
-          <span className="text-[10px] leading-tight mt-1 whitespace-nowrap">เมนูทั้งหมด</span>
-        </button>
+        {isExecutive ? (
+          <button
+            type="button"
+            onClick={handleEngineerLogout}
+            className="flex flex-col items-center justify-center min-h-[58px] py-1.5 px-1 transition-colors cursor-pointer text-rose-400 hover:text-rose-300"
+          >
+            <LogOut className="w-5 h-5 shrink-0" />
+            <span className="text-[10px] leading-tight mt-1 whitespace-nowrap">ออกจากระบบ</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setIsMobileMenuOpen(true)}
+            className={`flex flex-col items-center justify-center min-h-[58px] py-1.5 px-1 transition-colors cursor-pointer ${
+              isMobileMenuOpen || !['dashboard', 'tracker', 'form', 'service-report'].includes(activeTab)
+                ? 'text-blue-400 font-bold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <LayoutGrid className="w-5 h-5 shrink-0" />
+            <span className="text-[10px] leading-tight mt-1 whitespace-nowrap">เมนูทั้งหมด</span>
+          </button>
+        )}
       </nav>
 
       {/* MOBILE ORGANIZED MENU SHEET */}
@@ -1529,30 +1716,34 @@ export default function App() {
             <div className="px-4 pt-2.5 pb-3 border-b border-slate-200 shrink-0">
               <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto mb-2.5" />
               <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">เมนูระบบทั้งหมด</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {bridgeStatus.mode === 'service_account'
-                      ? 'เชื่อมต่อ Google Sheets อัตโนมัติ (Service Account)'
-                      : isBridgeReady
-                      ? 'เชื่อมต่อผ่าน Apps Script Bridge'
-                      : 'โหมดผู้ดูแลระบบ'}
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 truncate">{authUser.engineerName}</h2>
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
+                    {authUser.email || 'ไม่ระบุอีเมล'} · {authUser.privilege.toUpperCase()}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setIsMobileMenuOpen(false)}
                   aria-label="ปิดเมนู"
-                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200 active:scale-95 transition-all cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200 active:scale-95 transition-all cursor-pointer shrink-0"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={handleEngineerLogout}
+                className="mt-2.5 w-full h-10 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>ออกจากระบบ</span>
+              </button>
             </div>
 
-            {/* Organized 4-Category Touch Grid */}
+            {/* Organized Touch Grid */}
             <div className="flex-1 overflow-y-auto p-4 space-y-5">
-              {MOBILE_MENU_GROUPS.map((group) => (
+              {visibleMobileMenuGroups.map((group) => (
                 <section key={group.title}>
                   <h3 className="text-xs font-bold text-slate-500 mb-2.5 px-0.5">{group.title}</h3>
                   <div className="grid grid-cols-2 gap-2.5">
@@ -1596,9 +1787,13 @@ export default function App() {
                           >
                             {item.icon}
                           </span>
-                          <span className="text-xs font-semibold leading-snug line-clamp-2 min-w-0">
+                          <span className="text-xs font-semibold leading-snug line-clamp-2 min-w-0 flex-1">
                             {item.label}
                           </span>
+                          {((item.id === 'service-report' && !isServiceReportUnlocked) ||
+                            (item.id === 'settings' && !isSettingsUnlocked)) && (
+                            <Lock className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white/75' : 'text-slate-400'}`} />
+                          )}
                         </button>
                       );
                     })}

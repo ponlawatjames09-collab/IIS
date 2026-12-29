@@ -2,6 +2,7 @@ import "dotenv/config";
 import { GoogleGenAI, Type } from "@google/genai";
 import { JWT } from "google-auth-library";
 import express from "express";
+import crypto from "crypto";
 import fs from "fs";
 import http from "http";
 import https from "https";
@@ -1579,6 +1580,498 @@ export function createExpressApp() {
 
       res.status(500).json({ error: errorMsg });
     }
+  });
+
+  // ==========================================
+  // Service Report 6-Digit PIN Verification
+  // ==========================================
+  const SERVICE_REPORT_PIN_MAX_ATTEMPTS = 5;
+  const SERVICE_REPORT_PIN_LOCKOUT_MS = 30_000;
+  const serviceReportPinAttempts = new Map<string, { count: number; lockedUntil: number }>();
+
+  app.post("/api/service-report/verify-pin", (req, res) => {
+    try {
+      const forwarded = req.headers["x-forwarded-for"];
+      const clientIp = (
+        typeof forwarded === "string"
+          ? forwarded.split(",")[0].trim()
+          : req.ip || req.socket?.remoteAddress || "unknown"
+      );
+      const now = Date.now();
+      const attempt = serviceReportPinAttempts.get(clientIp);
+
+      if (attempt && attempt.lockedUntil > now) {
+        const retryAfterSeconds = Math.ceil((attempt.lockedUntil - now) / 1000);
+        return res.status(429).json({
+          ok: false,
+          error: `กรอกรหัสผิดเกินจำนวนที่กำหนด กรุณารอ ${retryAfterSeconds} วินาทีแล้วลองใหม่`,
+          retryAfterSeconds
+        });
+      }
+
+      const rawPin = typeof req.body?.pin === "string" ? req.body.pin.trim() : "";
+      if (!/^\d{6}$/.test(rawPin)) {
+        return res.status(400).json({
+          ok: false,
+          error: "กรุณากรอกรหัส PIN ตัวเลข 6 หลักให้ครบถ้วน"
+        });
+      }
+
+      const configuredPin = (process.env.SERVICE_REPORT_PIN || "251717").trim();
+      const inputHash = crypto.createHash("sha256").update(rawPin).digest();
+      const expectedHash = crypto.createHash("sha256").update(configuredPin).digest();
+      const isValid =
+        inputHash.length === expectedHash.length &&
+        crypto.timingSafeEqual(inputHash, expectedHash);
+
+      if (isValid) {
+        serviceReportPinAttempts.delete(clientIp);
+        return res.status(200).json({ ok: true });
+      }
+
+      const currentCount = attempt && attempt.lockedUntil <= now && attempt.lockedUntil > 0
+        ? 1
+        : (attempt?.count || 0) + 1;
+
+      if (currentCount >= SERVICE_REPORT_PIN_MAX_ATTEMPTS) {
+        serviceReportPinAttempts.set(clientIp, {
+          count: 0,
+          lockedUntil: now + SERVICE_REPORT_PIN_LOCKOUT_MS
+        });
+        const retryAfterSeconds = Math.ceil(SERVICE_REPORT_PIN_LOCKOUT_MS / 1000);
+        return res.status(429).json({
+          ok: false,
+          error: `กรอกรหัส PIN ผิดครบ ${SERVICE_REPORT_PIN_MAX_ATTEMPTS} ครั้ง กรุณารอ ${retryAfterSeconds} วินาทีแล้วลองใหม่`,
+          retryAfterSeconds
+        });
+      }
+
+      serviceReportPinAttempts.set(clientIp, { count: currentCount, lockedUntil: 0 });
+      const remainingAttempts = SERVICE_REPORT_PIN_MAX_ATTEMPTS - currentCount;
+      return res.status(401).json({
+        ok: false,
+        error: `รหัส PIN ไม่ถูกต้อง (เหลือโอกาสอีก ${remainingAttempts} ครั้ง)`,
+        remainingAttempts
+      });
+    } catch (error: any) {
+      console.error("Service Report PIN verify error:", error?.message || error);
+      return res.status(500).json({ ok: false, error: "ไม่สามารถตรวจสอบรหัส PIN ได้ กรุณาลองใหม่อีกครั้ง" });
+    }
+  });
+
+  // ==========================================
+  // IIS Service Engineer 6-Digit PIN Auth (Engineers Sheet)
+  // ==========================================
+  const AUTH_TOKEN_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+  const AUTH_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+  const AUTH_PIN_CHANGE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+  const DEFAULT_ENGINEER_PIN = "123456";
+  const AUTH_MAX_ATTEMPTS = 5;
+  const AUTH_LOCKOUT_MS = 30_000;
+  const authFailedAttempts = new Map<string, { count: number; lockedUntil: number }>();
+
+  interface SheetEngineerRecord {
+    rowNumber: number; // 1-indexed sheet row
+    engineerName: string;
+    email: string;
+    passwordPin: string;
+    privilege: "admin" | "executive";
+    pinColIndex: number; // 0-indexed
+  }
+
+  function signAuthToken(payload: Record<string, unknown>, ttlMs: number): string {
+    const exp = Date.now() + ttlMs;
+    const body = Buffer.from(JSON.stringify({ ...payload, exp })).toString("base64url");
+    const sig = crypto.createHmac("sha256", AUTH_TOKEN_SECRET).update(body).digest("base64url");
+    return `${body}.${sig}`;
+  }
+
+  function verifyAuthToken(token: string, expectedPurpose: "session" | "change_pin"): Record<string, any> | null {
+    if (!token || typeof token !== "string") return null;
+    const parts = token.split(".");
+    if (parts.length !== 2) return null;
+    const [body, sig] = parts;
+    const expectedSig = crypto.createHmac("sha256", AUTH_TOKEN_SECRET).update(body).digest("base64url");
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+      if (!parsed || typeof parsed !== "object") return null;
+      if (parsed.purpose !== expectedPurpose) return null;
+      if (typeof parsed.exp !== "number" || Date.now() > parsed.exp) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function extractBearerToken(req: express.Request): string {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+      return authHeader.slice(7).trim();
+    }
+    return "";
+  }
+
+  function hashPinScrypt(pin: string): string {
+    const salt = crypto.randomBytes(16).toString("hex");
+    const derived = crypto.scryptSync(pin, salt, 32).toString("hex");
+    return `scrypt$${salt}$${derived}`;
+  }
+
+  function verifyStoredPin(inputPin: string, storedValue: string): boolean {
+    const stored = String(storedValue || "").trim();
+    if (!stored) return false;
+
+    if (stored.startsWith("scrypt$")) {
+      const parts = stored.split("$");
+      if (parts.length !== 3) return false;
+      const [, salt, hashHex] = parts;
+      if (!salt || !hashHex) return false;
+      try {
+        const derived = crypto.scryptSync(inputPin, salt, 32);
+        const expected = Buffer.from(hashHex, "hex");
+        return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+      } catch {
+        return false;
+      }
+    }
+
+    // Legacy / manual plaintext PIN support in Google Sheets (e.g. if admin typed a 6-digit PIN to reset)
+    const normalizedStored = /^\d+$/.test(stored) && stored.length < 6 ? stored.padStart(6, "0") : stored;
+    const inputHash = crypto.createHash("sha256").update(inputPin).digest();
+    const expectedHash = crypto.createHash("sha256").update(normalizedStored).digest();
+    return inputHash.length === expectedHash.length && crypto.timingSafeEqual(inputHash, expectedHash);
+  }
+
+  function getClientKey(req: express.Request, engineerName?: string): string {
+    const forwarded = req.headers["x-forwarded-for"];
+    const ip =
+      typeof forwarded === "string"
+        ? forwarded.split(",")[0].trim()
+        : req.ip || req.socket?.remoteAddress || "unknown";
+    return engineerName ? `${ip}::${engineerName.trim().toLowerCase()}` : ip;
+  }
+
+  function normalizePrivilege(raw: unknown): "admin" | "executive" {
+    const val = String(raw || "").trim().toLowerCase();
+    return val === "executive" ? "executive" : "admin";
+  }
+
+  async function fetchEngineersFromSheet(): Promise<{
+    spreadsheetId: string;
+    engineers: SheetEngineerRecord[];
+    pinColIndex: number;
+  }> {
+    const cfg = loadBridgeConfig();
+    const spreadsheetId = cfg.spreadsheetId;
+    if (!spreadsheetId) {
+      throw new Error("Spreadsheet ID is not configured on the server.");
+    }
+    if (!cfg.serviceAccount) {
+      throw new Error("Service Account is not configured for Engineer authentication.");
+    }
+
+    const result = await executeViaServiceAccount(cfg.serviceAccount, "getValues", {
+      spreadsheetId,
+      range: "Engineers!A1:Z200"
+    });
+
+    if (!result.body?.ok) {
+      throw new Error(result.body?.error || "ไม่สามารถอ่านข้อมูลแผ่นงาน Engineers ได้");
+    }
+
+    const values: any[][] = result.body?.data?.values || [];
+    if (values.length < 1) {
+      return { spreadsheetId, engineers: [], pinColIndex: 2 };
+    }
+
+    const headers = values[0].map((h: any) => String(h || "").trim().toLowerCase());
+    const nameCol = headers.findIndex((h: string) => h === "engineer name" || h === "name" || h === "engineer");
+    const emailCol = headers.findIndex((h: string) => h === "email");
+    const pinCol = headers.findIndex((h: string) => h === "passwordpin" || h === "password pin" || h === "pin");
+    const privCol = headers.findIndex((h: string) => h === "privilege" || h === "role");
+
+    const resolvedNameCol = nameCol !== -1 ? nameCol : 0;
+    const resolvedEmailCol = emailCol !== -1 ? emailCol : 1;
+    const resolvedPinCol = pinCol !== -1 ? pinCol : 2;
+    const resolvedPrivCol = privCol !== -1 ? privCol : 3;
+
+    const engineers: SheetEngineerRecord[] = [];
+    for (let i = 1; i < values.length; i++) {
+      const row = values[i] || [];
+      const engineerName = String(row[resolvedNameCol] || "").trim();
+      if (!engineerName) continue;
+      engineers.push({
+        rowNumber: i + 1,
+        engineerName,
+        email: String(row[resolvedEmailCol] || "").trim(),
+        passwordPin: String(row[resolvedPinCol] || "").trim(),
+        privilege: normalizePrivilege(row[resolvedPrivCol]),
+        pinColIndex: resolvedPinCol
+      });
+    }
+
+    return { spreadsheetId, engineers, pinColIndex: resolvedPinCol };
+  }
+
+  async function writeEngineerPinToSheet(spreadsheetId: string, rowNumber: number, pinColIndex: number, hashedPin: string): Promise<void> {
+    const cfg = loadBridgeConfig();
+    if (!cfg.serviceAccount) {
+      throw new Error("Service Account is not configured for saving Engineer PIN.");
+    }
+    const token = await getServiceAccountAccessToken(cfg.serviceAccount);
+    const colLetter = colIndexToLetter(pinColIndex);
+    const range = `Engineers!${colLetter}${rowNumber}`;
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`;
+    const resp = await fetch(url, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        range,
+        majorDimension: "ROWS",
+        values: [[hashedPin]]
+      })
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => "");
+      throw new Error(`บันทึกรหัส PIN ลง Google Sheets ไม่สำเร็จ (${resp.status}): ${errText.slice(0, 180)}`);
+    }
+  }
+
+  app.get("/api/auth/engineers", async (_req, res) => {
+    try {
+      const { engineers } = await fetchEngineersFromSheet();
+      const safeList = engineers.map((eng) => ({
+        engineerName: eng.engineerName,
+        email: eng.email,
+        privilege: eng.privilege,
+        needsPinChange: !eng.passwordPin
+      }));
+      return res.status(200).json({ ok: true, engineers: safeList });
+    } catch (error: any) {
+      console.error("Failed to fetch engineers for login:", error?.message || error);
+      return res.status(500).json({
+        ok: false,
+        error: "ไม่สามารถโหลดรายชื่อผู้ใช้งานจากแผ่นงาน Engineers ได้ กรุณาลองใหม่อีกครั้ง"
+      });
+    }
+  });
+
+  app.post("/api/auth/login", async (req, res) => {
+    try {
+      const engineerName = typeof req.body?.engineerName === "string" ? req.body.engineerName.trim() : "";
+      const rawPin = typeof req.body?.pin === "string" ? req.body.pin.trim() : "";
+
+      if (!engineerName) {
+        return res.status(400).json({ ok: false, error: "กรุณาเลือกชื่อผู้ใช้งาน (Engineer Name)" });
+      }
+      if (!/^\d{6}$/.test(rawPin)) {
+        return res.status(400).json({ ok: false, error: "กรุณากรอกรหัส PIN ตัวเลข 6 หลักให้ครบถ้วน" });
+      }
+
+      const clientKey = getClientKey(req, engineerName);
+      const now = Date.now();
+      const attempt = authFailedAttempts.get(clientKey);
+      if (attempt && attempt.lockedUntil > now) {
+        const retryAfterSeconds = Math.ceil((attempt.lockedUntil - now) / 1000);
+        return res.status(429).json({
+          ok: false,
+          error: `กรอกรหัสผิดเกินจำนวนที่กำหนด กรุณารอ ${retryAfterSeconds} วินาทีแล้วลองใหม่`,
+          retryAfterSeconds
+        });
+      }
+
+      const { engineers } = await fetchEngineersFromSheet();
+      const record = engineers.find((e) => e.engineerName === engineerName);
+      if (!record) {
+        return res.status(401).json({ ok: false, error: "ไม่พบรายชื่อผู้ใช้งานนี้ในแผ่นงาน Engineers" });
+      }
+
+      const isFirstTimeDefault = !record.passwordPin;
+      const isValid = isFirstTimeDefault
+        ? verifyStoredPin(rawPin, DEFAULT_ENGINEER_PIN)
+        : verifyStoredPin(rawPin, record.passwordPin);
+
+      if (!isValid) {
+        const currentCount =
+          attempt && attempt.lockedUntil <= now && attempt.lockedUntil > 0
+            ? 1
+            : (attempt?.count || 0) + 1;
+        if (currentCount >= AUTH_MAX_ATTEMPTS) {
+          authFailedAttempts.set(clientKey, { count: 0, lockedUntil: now + AUTH_LOCKOUT_MS });
+          const retryAfterSeconds = Math.ceil(AUTH_LOCKOUT_MS / 1000);
+          return res.status(429).json({
+            ok: false,
+            error: `กรอกรหัส PIN ผิดครบ ${AUTH_MAX_ATTEMPTS} ครั้ง กรุณารอ ${retryAfterSeconds} วินาทีแล้วลองใหม่`,
+            retryAfterSeconds
+          });
+        }
+        authFailedAttempts.set(clientKey, { count: currentCount, lockedUntil: 0 });
+        const remainingAttempts = AUTH_MAX_ATTEMPTS - currentCount;
+        return res.status(401).json({
+          ok: false,
+          error: isFirstTimeDefault
+            ? `รหัส PIN เริ่มต้นไม่ถูกต้อง (ใช้ 123456 สำหรับการเข้าสู่ระบบครั้งแรก) เหลือโอกาสอีก ${remainingAttempts} ครั้ง`
+            : `รหัส PIN ไม่ถูกต้อง (เหลือโอกาสอีก ${remainingAttempts} ครั้ง)`,
+          remainingAttempts
+        });
+      }
+
+      authFailedAttempts.delete(clientKey);
+
+      const safeUser = {
+        engineerName: record.engineerName,
+        email: record.email,
+        privilege: record.privilege
+      };
+
+      if (isFirstTimeDefault) {
+        const changeToken = signAuthToken(
+          {
+            purpose: "change_pin",
+            engineerName: record.engineerName,
+            rowNumber: record.rowNumber
+          },
+          AUTH_PIN_CHANGE_TTL_MS
+        );
+        return res.status(200).json({
+          ok: true,
+          requiresPinChange: true,
+          changeToken,
+          user: { ...safeUser, needsPinChange: true }
+        });
+      }
+
+      const token = signAuthToken(
+        {
+          purpose: "session",
+          engineerName: record.engineerName,
+          email: record.email,
+          privilege: record.privilege
+        },
+        AUTH_SESSION_TTL_MS
+      );
+
+      return res.status(200).json({
+        ok: true,
+        requiresPinChange: false,
+        token,
+        user: safeUser
+      });
+    } catch (error: any) {
+      console.error("Login error:", error?.message || error);
+      return res.status(500).json({ ok: false, error: "ไม่สามารถเข้าสู่ระบบได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง" });
+    }
+  });
+
+  app.post("/api/auth/change-pin", async (req, res) => {
+    try {
+      const changeToken = extractBearerToken(req);
+      const claims = verifyAuthToken(changeToken, "change_pin");
+      if (!claims || typeof claims.engineerName !== "string") {
+        return res.status(401).json({
+          ok: false,
+          error: "เซสชันสำหรับเปลี่ยนรหัส PIN หมดอายุ กรุณาเข้าสู่ระบบด้วยรหัสเริ่มต้นใหม่อีกครั้ง"
+        });
+      }
+
+      const newPin = typeof req.body?.newPin === "string" ? req.body.newPin.trim() : "";
+      const confirmPin = typeof req.body?.confirmPin === "string" ? req.body.confirmPin.trim() : "";
+
+      if (!/^\d{6}$/.test(newPin)) {
+        return res.status(400).json({ ok: false, error: "รหัส PIN ใหม่ต้องเป็นตัวเลข 6 หลักเท่านั้น" });
+      }
+      if (newPin !== confirmPin) {
+        return res.status(400).json({ ok: false, error: "รหัส PIN ใหม่และการยืนยันรหัสไม่ตรงกัน" });
+      }
+      if (newPin === DEFAULT_ENGINEER_PIN) {
+        return res.status(400).json({
+          ok: false,
+          error: "ไม่สามารถใช้รหัสเริ่มต้น 123456 ได้ กรุณาตั้งรหัส PIN ส่วนตัวใหม่ 6 หลัก"
+        });
+      }
+
+      const { spreadsheetId, engineers } = await fetchEngineersFromSheet();
+      const record = engineers.find((e) => e.engineerName === claims.engineerName);
+      if (!record) {
+        return res.status(404).json({ ok: false, error: "ไม่พบรายชื่อผู้ใช้งานนี้ในแผ่นงาน Engineers" });
+      }
+      if (record.passwordPin) {
+        return res.status(409).json({
+          ok: false,
+          error: "ผู้ใช้งานนี้ได้ตั้งรหัส PIN ส่วนตัวแล้ว กรุณาเข้าสู่ระบบด้วยรหัส PIN ใหม่"
+        });
+      }
+
+      const hashedPin = hashPinScrypt(newPin);
+      await writeEngineerPinToSheet(spreadsheetId, record.rowNumber, record.pinColIndex, hashedPin);
+
+      const safeUser = {
+        engineerName: record.engineerName,
+        email: record.email,
+        privilege: record.privilege
+      };
+      const sessionToken = signAuthToken(
+        {
+          purpose: "session",
+          engineerName: record.engineerName,
+          email: record.email,
+          privilege: record.privilege
+        },
+        AUTH_SESSION_TTL_MS
+      );
+
+      return res.status(200).json({
+        ok: true,
+        token: sessionToken,
+        user: safeUser
+      });
+    } catch (error: any) {
+      console.error("Change PIN error:", error?.message || error);
+      return res.status(500).json({
+        ok: false,
+        error: "ไม่สามารถบันทึกรหัส PIN ใหม่ลง Google Sheets ได้ กรุณาลองใหม่อีกครั้ง"
+      });
+    }
+  });
+
+  app.get("/api/auth/me", async (req, res) => {
+    try {
+      const token = extractBearerToken(req);
+      const claims = verifyAuthToken(token, "session");
+      if (!claims || typeof claims.engineerName !== "string") {
+        return res.status(401).json({ ok: false, error: "Unauthorized" });
+      }
+
+      const { engineers } = await fetchEngineersFromSheet();
+      const record = engineers.find((e) => e.engineerName === claims.engineerName);
+      if (!record) {
+        return res.status(401).json({ ok: false, error: "User no longer exists" });
+      }
+
+      return res.status(200).json({
+        ok: true,
+        user: {
+          engineerName: record.engineerName,
+          email: record.email,
+          privilege: record.privilege
+        }
+      });
+    } catch (error: any) {
+      console.error("Auth me error:", error?.message || error);
+      return res.status(500).json({ ok: false, error: "ไม่สามารถตรวจสอบสถานะผู้ใช้งานได้" });
+    }
+  });
+
+  app.post("/api/auth/logout", (_req, res) => {
+    return res.status(200).json({ ok: true });
   });
 
   return app;

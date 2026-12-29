@@ -3,6 +3,7 @@ import "dotenv/config";
 import { GoogleGenAI, Type } from "@google/genai";
 import { JWT } from "google-auth-library";
 import express from "express";
+import crypto from "crypto";
 import fs from "fs";
 import http from "http";
 import https from "https";
@@ -1618,6 +1619,93 @@ async function getServiceAccountAccessToken(sa) {
   };
   return token;
 }
+var jobSheetLocks = /* @__PURE__ */ new Map();
+async function withJobSheetLock(lockKey, fn) {
+  const prev = jobSheetLocks.get(lockKey) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => current);
+  jobSheetLocks.set(lockKey, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (jobSheetLocks.get(lockKey) === chained) {
+      jobSheetLocks.delete(lockKey);
+    }
+  }
+}
+function extractJobSeqServer(jNum) {
+  if (!jNum) return 0;
+  const clean = String(jNum).trim();
+  if (!clean) return 0;
+  if (/^\d+$/.test(clean)) {
+    const val = parseInt(clean, 10);
+    if (clean.length >= 5) {
+      const seqStr = clean.substring(0, clean.length - 4);
+      const seq = parseInt(seqStr, 10);
+      if (!isNaN(seq)) return seq;
+    }
+    return val;
+  }
+  const matches = clean.match(/(\d+)(?:\D*)$/);
+  if (matches && matches[1]) {
+    const num = parseInt(matches[1], 10);
+    if (!isNaN(num)) return num;
+  }
+  const anyMatch = clean.match(/\d+/);
+  if (anyMatch) {
+    const num = parseInt(anyMatch[0], 10);
+    if (!isNaN(num)) return num;
+  }
+  return 0;
+}
+function parseMonthYearPartsServer(callDate) {
+  const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+  if (callDate && callDate.includes("-")) {
+    const parts = callDate.split("-");
+    if (parts.length === 3) {
+      const year2 = parseInt(parts[0], 10);
+      const monthIdx2 = parseInt(parts[1], 10) - 1;
+      if (!isNaN(year2) && !isNaN(monthIdx2) && monthIdx2 >= 0 && monthIdx2 < 12) {
+        return {
+          monthYear: `${months[monthIdx2]}${year2}`,
+          monthNumStr: String(monthIdx2 + 1).padStart(2, "0"),
+          yearStr: String(year2).slice(-2)
+        };
+      }
+    }
+  }
+  const d = new Date(callDate || Date.now());
+  const safeDate = isNaN(d.getTime()) ? /* @__PURE__ */ new Date() : d;
+  const year = safeDate.getFullYear();
+  const monthIdx = safeDate.getMonth();
+  return {
+    monthYear: `${months[monthIdx]}${year}`,
+    monthNumStr: String(monthIdx + 1).padStart(2, "0"),
+    yearStr: String(year).slice(-2)
+  };
+}
+function parseRowNumberFromUpdatedRange(updatedRange) {
+  if (!updatedRange) return null;
+  const match = String(updatedRange).match(/![A-Za-z]+(\d+)/);
+  if (!match) return null;
+  const rowNum = parseInt(match[1], 10);
+  return isNaN(rowNum) ? null : rowNum;
+}
+function colIndexToLetter(index) {
+  let col = "";
+  let n = index + 1;
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    col = String.fromCharCode(65 + rem) + col;
+    n = Math.floor((n - 1) / 26);
+  }
+  return col;
+}
 async function executeViaServiceAccount(sa, action, payload) {
   const token = await getServiceAccountAccessToken(sa);
   const authHeaders = { Authorization: `Bearer ${token}` };
@@ -1712,6 +1800,150 @@ async function executeViaServiceAccount(sa, action, payload) {
       }
       return { status: 200, body: { ok: true, data } };
     }
+    case "appendJobAtomic": {
+      const spreadsheetId = String(payload.spreadsheetId || "").trim();
+      const callDate = String(payload.callDate || "").trim();
+      const headers = Array.isArray(payload.headers) ? payload.headers : [];
+      const rawRowValues = Array.isArray(payload.rowValues) ? [...payload.rowValues] : [];
+      if (!spreadsheetId || rawRowValues.length === 0) {
+        return {
+          status: 400,
+          body: { ok: false, status: 400, error: "spreadsheetId and rowValues are required" }
+        };
+      }
+      const derived = parseMonthYearPartsServer(callDate);
+      const monthYear = String(payload.monthYear || derived.monthYear).trim();
+      const monthNumStr = derived.monthNumStr;
+      const yearStr = derived.yearStr;
+      return await withJobSheetLock(`${spreadsheetId}::${monthYear}`, async () => {
+        const readColA = async () => {
+          const colARange = encodeURIComponent(`${monthYear}!A2:A`);
+          const res = await fetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${colARange}`,
+            { headers: authHeaders }
+          );
+          const data = await res.json();
+          return { res, data };
+        };
+        const normJobNum = (v) => String(v ?? "").trim().replace(/^0+(?=\d)/, "");
+        const computeNextJobNum = (rowsA, excludeRowNum) => {
+          let maxSeq = 0;
+          const used = /* @__PURE__ */ new Set();
+          for (let i = 0; i < rowsA.length; i++) {
+            const sheetRow = i + 2;
+            if (excludeRowNum && sheetRow === excludeRowNum) continue;
+            const rawVal = rowsA[i]?.[0] !== void 0 && rowsA[i]?.[0] !== null ? String(rowsA[i][0]).trim() : "";
+            if (!rawVal) continue;
+            used.add(normJobNum(rawVal));
+            const seq = extractJobSeqServer(rawVal);
+            if (seq > maxSeq) maxSeq = seq;
+          }
+          let nextSeq = maxSeq + 1;
+          let candidate = `${String(nextSeq).padStart(2, "0")}${monthNumStr}${yearStr}`;
+          while (used.has(normJobNum(candidate))) {
+            nextSeq += 1;
+            candidate = `${String(nextSeq).padStart(2, "0")}${monthNumStr}${yearStr}`;
+          }
+          return { jobNumber: candidate, maxSeq };
+        };
+        let colAResult = await readColA();
+        if (!colAResult.res.ok && (colAResult.res.status === 400 || colAResult.res.status === 404)) {
+          await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+            method: "POST",
+            headers: jsonHeaders,
+            body: JSON.stringify({
+              requests: [{ addSheet: { properties: { title: monthYear } } }]
+            })
+          });
+          if (headers.length > 0) {
+            const endCol = colIndexToLetter(headers.length - 1);
+            const headerRange = encodeURIComponent(`${monthYear}!A1:${endCol}1`);
+            await fetch(
+              `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${headerRange}?valueInputOption=RAW`,
+              {
+                method: "PUT",
+                headers: jsonHeaders,
+                body: JSON.stringify({ values: [headers] })
+              }
+            );
+          }
+          colAResult = { res: { ok: true, status: 200 }, data: { values: [] } };
+        } else if (!colAResult.res.ok) {
+          return {
+            status: colAResult.res.status,
+            body: {
+              ok: false,
+              status: colAResult.res.status,
+              error: colAResult.data?.error?.message || `HTTP ${colAResult.res.status}`
+            }
+          };
+        }
+        let { jobNumber: assignedJobNumber } = computeNextJobNum(colAResult.data?.values || []);
+        rawRowValues[0] = assignedJobNumber;
+        const appendRange = encodeURIComponent(`${monthYear}!A1`);
+        const appendRes = await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${appendRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+          {
+            method: "POST",
+            headers: jsonHeaders,
+            body: JSON.stringify({ values: [rawRowValues] })
+          }
+        );
+        const appendData = await appendRes.json();
+        if (!appendRes.ok) {
+          return {
+            status: appendRes.status,
+            body: {
+              ok: false,
+              status: appendRes.status,
+              error: appendData?.error?.message || `HTTP ${appendRes.status}`
+            }
+          };
+        }
+        const myRowNumber = parseRowNumberFromUpdatedRange(appendData?.updates?.updatedRange);
+        if (myRowNumber) {
+          for (let attempt = 0; attempt < 5; attempt++) {
+            const verify = await readColA();
+            if (!verify.res.ok) break;
+            const rowsA = verify.data?.values || [];
+            const targetNorm = normJobNum(assignedJobNumber);
+            const matchingRows = [];
+            for (let i = 0; i < rowsA.length; i++) {
+              const val = rowsA[i]?.[0] !== void 0 && rowsA[i]?.[0] !== null ? String(rowsA[i][0]).trim() : "";
+              if (val && normJobNum(val) === targetNorm) {
+                matchingRows.push(i + 2);
+              }
+            }
+            if (matchingRows.length <= 1 || matchingRows[0] === myRowNumber) {
+              break;
+            }
+            const reassigned = computeNextJobNum(rowsA, myRowNumber);
+            assignedJobNumber = reassigned.jobNumber;
+            const cellRange = encodeURIComponent(`${monthYear}!A${myRowNumber}`);
+            const fixRes = await fetch(
+              `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${cellRange}?valueInputOption=USER_ENTERED`,
+              {
+                method: "PUT",
+                headers: jsonHeaders,
+                body: JSON.stringify({ values: [[assignedJobNumber]] })
+              }
+            );
+            if (!fixRes.ok) break;
+          }
+        }
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            data: {
+              jobNumber: assignedJobNumber,
+              monthYear,
+              rowNumber: myRowNumber
+            }
+          }
+        };
+      });
+    }
     case "clearValues": {
       const range = encodeURIComponent(payload.range);
       const res = await fetch(
@@ -1768,6 +2000,7 @@ async function executeViaServiceAccount(sa, action, payload) {
         };
       }
       if (payload.headers && payload.headers.length > 0) {
+        const endCol = colIndexToLetter(payload.headers.length - 1);
         await fetch(
           `https://sheets.googleapis.com/v4/spreadsheets/${created.spreadsheetId}/values:batchUpdate`,
           {
@@ -1775,7 +2008,7 @@ async function executeViaServiceAccount(sa, action, payload) {
             headers: jsonHeaders,
             body: JSON.stringify({
               valueInputOption: "RAW",
-              data: sheetTitles.map((t) => ({ range: `${t}!A1:BC1`, values: [payload.headers] }))
+              data: sheetTitles.map((t) => ({ range: `${t}!A1:${endCol}1`, values: [payload.headers] }))
             })
           }
         );
@@ -2500,6 +2733,409 @@ User ID \u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13\u0E04\u0E37\u0E2D: ${userId}` }]
       }
       res.status(500).json({ error: errorMsg });
     }
+  });
+  const SERVICE_REPORT_PIN_MAX_ATTEMPTS = 5;
+  const SERVICE_REPORT_PIN_LOCKOUT_MS = 3e4;
+  const serviceReportPinAttempts = /* @__PURE__ */ new Map();
+  app.post("/api/service-report/verify-pin", (req, res) => {
+    try {
+      const forwarded = req.headers["x-forwarded-for"];
+      const clientIp = typeof forwarded === "string" ? forwarded.split(",")[0].trim() : req.ip || req.socket?.remoteAddress || "unknown";
+      const now = Date.now();
+      const attempt = serviceReportPinAttempts.get(clientIp);
+      if (attempt && attempt.lockedUntil > now) {
+        const retryAfterSeconds = Math.ceil((attempt.lockedUntil - now) / 1e3);
+        return res.status(429).json({
+          ok: false,
+          error: `\u0E01\u0E23\u0E2D\u0E01\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E34\u0E14\u0E40\u0E01\u0E34\u0E19\u0E08\u0E33\u0E19\u0E27\u0E19\u0E17\u0E35\u0E48\u0E01\u0E33\u0E2B\u0E19\u0E14 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E23\u0E2D ${retryAfterSeconds} \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35\u0E41\u0E25\u0E49\u0E27\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48`,
+          retryAfterSeconds
+        });
+      }
+      const rawPin = typeof req.body?.pin === "string" ? req.body.pin.trim() : "";
+      if (!/^\d{6}$/.test(rawPin)) {
+        return res.status(400).json({
+          ok: false,
+          error: "\u0E01\u0E23\u0E38\u0E13\u0E32\u0E01\u0E23\u0E2D\u0E01\u0E23\u0E2B\u0E31\u0E2A PIN \u0E15\u0E31\u0E27\u0E40\u0E25\u0E02 6 \u0E2B\u0E25\u0E31\u0E01\u0E43\u0E2B\u0E49\u0E04\u0E23\u0E1A\u0E16\u0E49\u0E27\u0E19"
+        });
+      }
+      const configuredPin = (process.env.SERVICE_REPORT_PIN || "251717").trim();
+      const inputHash = crypto.createHash("sha256").update(rawPin).digest();
+      const expectedHash = crypto.createHash("sha256").update(configuredPin).digest();
+      const isValid = inputHash.length === expectedHash.length && crypto.timingSafeEqual(inputHash, expectedHash);
+      if (isValid) {
+        serviceReportPinAttempts.delete(clientIp);
+        return res.status(200).json({ ok: true });
+      }
+      const currentCount = attempt && attempt.lockedUntil <= now && attempt.lockedUntil > 0 ? 1 : (attempt?.count || 0) + 1;
+      if (currentCount >= SERVICE_REPORT_PIN_MAX_ATTEMPTS) {
+        serviceReportPinAttempts.set(clientIp, {
+          count: 0,
+          lockedUntil: now + SERVICE_REPORT_PIN_LOCKOUT_MS
+        });
+        const retryAfterSeconds = Math.ceil(SERVICE_REPORT_PIN_LOCKOUT_MS / 1e3);
+        return res.status(429).json({
+          ok: false,
+          error: `\u0E01\u0E23\u0E2D\u0E01\u0E23\u0E2B\u0E31\u0E2A PIN \u0E1C\u0E34\u0E14\u0E04\u0E23\u0E1A ${SERVICE_REPORT_PIN_MAX_ATTEMPTS} \u0E04\u0E23\u0E31\u0E49\u0E07 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E23\u0E2D ${retryAfterSeconds} \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35\u0E41\u0E25\u0E49\u0E27\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48`,
+          retryAfterSeconds
+        });
+      }
+      serviceReportPinAttempts.set(clientIp, { count: currentCount, lockedUntil: 0 });
+      const remainingAttempts = SERVICE_REPORT_PIN_MAX_ATTEMPTS - currentCount;
+      return res.status(401).json({
+        ok: false,
+        error: `\u0E23\u0E2B\u0E31\u0E2A PIN \u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07 (\u0E40\u0E2B\u0E25\u0E37\u0E2D\u0E42\u0E2D\u0E01\u0E32\u0E2A\u0E2D\u0E35\u0E01 ${remainingAttempts} \u0E04\u0E23\u0E31\u0E49\u0E07)`,
+        remainingAttempts
+      });
+    } catch (error) {
+      console.error("Service Report PIN verify error:", error?.message || error);
+      return res.status(500).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E23\u0E2B\u0E31\u0E2A PIN \u0E44\u0E14\u0E49 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07" });
+    }
+  });
+  const AUTH_TOKEN_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+  const AUTH_SESSION_TTL_MS = 12 * 60 * 60 * 1e3;
+  const AUTH_PIN_CHANGE_TTL_MS = 10 * 60 * 1e3;
+  const DEFAULT_ENGINEER_PIN = "123456";
+  const AUTH_MAX_ATTEMPTS = 5;
+  const AUTH_LOCKOUT_MS = 3e4;
+  const authFailedAttempts = /* @__PURE__ */ new Map();
+  function signAuthToken(payload, ttlMs) {
+    const exp = Date.now() + ttlMs;
+    const body = Buffer.from(JSON.stringify({ ...payload, exp })).toString("base64url");
+    const sig = crypto.createHmac("sha256", AUTH_TOKEN_SECRET).update(body).digest("base64url");
+    return `${body}.${sig}`;
+  }
+  function verifyAuthToken(token, expectedPurpose) {
+    if (!token || typeof token !== "string") return null;
+    const parts = token.split(".");
+    if (parts.length !== 2) return null;
+    const [body, sig] = parts;
+    const expectedSig = crypto.createHmac("sha256", AUTH_TOKEN_SECRET).update(body).digest("base64url");
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+      if (!parsed || typeof parsed !== "object") return null;
+      if (parsed.purpose !== expectedPurpose) return null;
+      if (typeof parsed.exp !== "number" || Date.now() > parsed.exp) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+  function extractBearerToken(req) {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+      return authHeader.slice(7).trim();
+    }
+    return "";
+  }
+  function hashPinScrypt(pin) {
+    const salt = crypto.randomBytes(16).toString("hex");
+    const derived = crypto.scryptSync(pin, salt, 32).toString("hex");
+    return `scrypt$${salt}$${derived}`;
+  }
+  function verifyStoredPin(inputPin, storedValue) {
+    const stored = String(storedValue || "").trim();
+    if (!stored) return false;
+    if (stored.startsWith("scrypt$")) {
+      const parts = stored.split("$");
+      if (parts.length !== 3) return false;
+      const [, salt, hashHex] = parts;
+      if (!salt || !hashHex) return false;
+      try {
+        const derived = crypto.scryptSync(inputPin, salt, 32);
+        const expected = Buffer.from(hashHex, "hex");
+        return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+      } catch {
+        return false;
+      }
+    }
+    const normalizedStored = /^\d+$/.test(stored) && stored.length < 6 ? stored.padStart(6, "0") : stored;
+    const inputHash = crypto.createHash("sha256").update(inputPin).digest();
+    const expectedHash = crypto.createHash("sha256").update(normalizedStored).digest();
+    return inputHash.length === expectedHash.length && crypto.timingSafeEqual(inputHash, expectedHash);
+  }
+  function getClientKey(req, engineerName) {
+    const forwarded = req.headers["x-forwarded-for"];
+    const ip = typeof forwarded === "string" ? forwarded.split(",")[0].trim() : req.ip || req.socket?.remoteAddress || "unknown";
+    return engineerName ? `${ip}::${engineerName.trim().toLowerCase()}` : ip;
+  }
+  function normalizePrivilege(raw) {
+    const val = String(raw || "").trim().toLowerCase();
+    return val === "executive" ? "executive" : "admin";
+  }
+  async function fetchEngineersFromSheet() {
+    const cfg = loadBridgeConfig();
+    const spreadsheetId = cfg.spreadsheetId;
+    if (!spreadsheetId) {
+      throw new Error("Spreadsheet ID is not configured on the server.");
+    }
+    if (!cfg.serviceAccount) {
+      throw new Error("Service Account is not configured for Engineer authentication.");
+    }
+    const result = await executeViaServiceAccount(cfg.serviceAccount, "getValues", {
+      spreadsheetId,
+      range: "Engineers!A1:Z200"
+    });
+    if (!result.body?.ok) {
+      throw new Error(result.body?.error || "\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E2D\u0E48\u0E32\u0E19\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E41\u0E1C\u0E48\u0E19\u0E07\u0E32\u0E19 Engineers \u0E44\u0E14\u0E49");
+    }
+    const values = result.body?.data?.values || [];
+    if (values.length < 1) {
+      return { spreadsheetId, engineers: [], pinColIndex: 2 };
+    }
+    const headers = values[0].map((h) => String(h || "").trim().toLowerCase());
+    const nameCol = headers.findIndex((h) => h === "engineer name" || h === "name" || h === "engineer");
+    const emailCol = headers.findIndex((h) => h === "email");
+    const pinCol = headers.findIndex((h) => h === "passwordpin" || h === "password pin" || h === "pin");
+    const privCol = headers.findIndex((h) => h === "privilege" || h === "role");
+    const resolvedNameCol = nameCol !== -1 ? nameCol : 0;
+    const resolvedEmailCol = emailCol !== -1 ? emailCol : 1;
+    const resolvedPinCol = pinCol !== -1 ? pinCol : 2;
+    const resolvedPrivCol = privCol !== -1 ? privCol : 3;
+    const engineers = [];
+    for (let i = 1; i < values.length; i++) {
+      const row = values[i] || [];
+      const engineerName = String(row[resolvedNameCol] || "").trim();
+      if (!engineerName) continue;
+      engineers.push({
+        rowNumber: i + 1,
+        engineerName,
+        email: String(row[resolvedEmailCol] || "").trim(),
+        passwordPin: String(row[resolvedPinCol] || "").trim(),
+        privilege: normalizePrivilege(row[resolvedPrivCol]),
+        pinColIndex: resolvedPinCol
+      });
+    }
+    return { spreadsheetId, engineers, pinColIndex: resolvedPinCol };
+  }
+  async function writeEngineerPinToSheet(spreadsheetId, rowNumber, pinColIndex, hashedPin) {
+    const cfg = loadBridgeConfig();
+    if (!cfg.serviceAccount) {
+      throw new Error("Service Account is not configured for saving Engineer PIN.");
+    }
+    const token = await getServiceAccountAccessToken(cfg.serviceAccount);
+    const colLetter = colIndexToLetter(pinColIndex);
+    const range = `Engineers!${colLetter}${rowNumber}`;
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=RAW`;
+    const resp = await fetch(url, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        range,
+        majorDimension: "ROWS",
+        values: [[hashedPin]]
+      })
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => "");
+      throw new Error(`\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E23\u0E2B\u0E31\u0E2A PIN \u0E25\u0E07 Google Sheets \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (${resp.status}): ${errText.slice(0, 180)}`);
+    }
+  }
+  app.get("/api/auth/engineers", async (_req, res) => {
+    try {
+      const { engineers } = await fetchEngineersFromSheet();
+      const safeList = engineers.map((eng) => ({
+        engineerName: eng.engineerName,
+        email: eng.email,
+        privilege: eng.privilege,
+        needsPinChange: !eng.passwordPin
+      }));
+      return res.status(200).json({ ok: true, engineers: safeList });
+    } catch (error) {
+      console.error("Failed to fetch engineers for login:", error?.message || error);
+      return res.status(500).json({
+        ok: false,
+        error: "\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E42\u0E2B\u0E25\u0E14\u0E23\u0E32\u0E22\u0E0A\u0E37\u0E48\u0E2D\u0E1C\u0E39\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E08\u0E32\u0E01\u0E41\u0E1C\u0E48\u0E19\u0E07\u0E32\u0E19 Engineers \u0E44\u0E14\u0E49 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07"
+      });
+    }
+  });
+  app.post("/api/auth/login", async (req, res) => {
+    try {
+      const engineerName = typeof req.body?.engineerName === "string" ? req.body.engineerName.trim() : "";
+      const rawPin = typeof req.body?.pin === "string" ? req.body.pin.trim() : "";
+      if (!engineerName) {
+        return res.status(400).json({ ok: false, error: "\u0E01\u0E23\u0E38\u0E13\u0E32\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E0A\u0E37\u0E48\u0E2D\u0E1C\u0E39\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19 (Engineer Name)" });
+      }
+      if (!/^\d{6}$/.test(rawPin)) {
+        return res.status(400).json({ ok: false, error: "\u0E01\u0E23\u0E38\u0E13\u0E32\u0E01\u0E23\u0E2D\u0E01\u0E23\u0E2B\u0E31\u0E2A PIN \u0E15\u0E31\u0E27\u0E40\u0E25\u0E02 6 \u0E2B\u0E25\u0E31\u0E01\u0E43\u0E2B\u0E49\u0E04\u0E23\u0E1A\u0E16\u0E49\u0E27\u0E19" });
+      }
+      const clientKey = getClientKey(req, engineerName);
+      const now = Date.now();
+      const attempt = authFailedAttempts.get(clientKey);
+      if (attempt && attempt.lockedUntil > now) {
+        const retryAfterSeconds = Math.ceil((attempt.lockedUntil - now) / 1e3);
+        return res.status(429).json({
+          ok: false,
+          error: `\u0E01\u0E23\u0E2D\u0E01\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E34\u0E14\u0E40\u0E01\u0E34\u0E19\u0E08\u0E33\u0E19\u0E27\u0E19\u0E17\u0E35\u0E48\u0E01\u0E33\u0E2B\u0E19\u0E14 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E23\u0E2D ${retryAfterSeconds} \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35\u0E41\u0E25\u0E49\u0E27\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48`,
+          retryAfterSeconds
+        });
+      }
+      const { engineers } = await fetchEngineersFromSheet();
+      const record = engineers.find((e) => e.engineerName === engineerName);
+      if (!record) {
+        return res.status(401).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E23\u0E32\u0E22\u0E0A\u0E37\u0E48\u0E2D\u0E1C\u0E39\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E19\u0E35\u0E49\u0E43\u0E19\u0E41\u0E1C\u0E48\u0E19\u0E07\u0E32\u0E19 Engineers" });
+      }
+      const isFirstTimeDefault = !record.passwordPin;
+      const isValid = isFirstTimeDefault ? verifyStoredPin(rawPin, DEFAULT_ENGINEER_PIN) : verifyStoredPin(rawPin, record.passwordPin);
+      if (!isValid) {
+        const currentCount = attempt && attempt.lockedUntil <= now && attempt.lockedUntil > 0 ? 1 : (attempt?.count || 0) + 1;
+        if (currentCount >= AUTH_MAX_ATTEMPTS) {
+          authFailedAttempts.set(clientKey, { count: 0, lockedUntil: now + AUTH_LOCKOUT_MS });
+          const retryAfterSeconds = Math.ceil(AUTH_LOCKOUT_MS / 1e3);
+          return res.status(429).json({
+            ok: false,
+            error: `\u0E01\u0E23\u0E2D\u0E01\u0E23\u0E2B\u0E31\u0E2A PIN \u0E1C\u0E34\u0E14\u0E04\u0E23\u0E1A ${AUTH_MAX_ATTEMPTS} \u0E04\u0E23\u0E31\u0E49\u0E07 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E23\u0E2D ${retryAfterSeconds} \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35\u0E41\u0E25\u0E49\u0E27\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48`,
+            retryAfterSeconds
+          });
+        }
+        authFailedAttempts.set(clientKey, { count: currentCount, lockedUntil: 0 });
+        const remainingAttempts = AUTH_MAX_ATTEMPTS - currentCount;
+        return res.status(401).json({
+          ok: false,
+          error: isFirstTimeDefault ? `\u0E23\u0E2B\u0E31\u0E2A PIN \u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19\u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07 (\u0E43\u0E0A\u0E49 123456 \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E40\u0E02\u0E49\u0E32\u0E2A\u0E39\u0E48\u0E23\u0E30\u0E1A\u0E1A\u0E04\u0E23\u0E31\u0E49\u0E07\u0E41\u0E23\u0E01) \u0E40\u0E2B\u0E25\u0E37\u0E2D\u0E42\u0E2D\u0E01\u0E32\u0E2A\u0E2D\u0E35\u0E01 ${remainingAttempts} \u0E04\u0E23\u0E31\u0E49\u0E07` : `\u0E23\u0E2B\u0E31\u0E2A PIN \u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07 (\u0E40\u0E2B\u0E25\u0E37\u0E2D\u0E42\u0E2D\u0E01\u0E32\u0E2A\u0E2D\u0E35\u0E01 ${remainingAttempts} \u0E04\u0E23\u0E31\u0E49\u0E07)`,
+          remainingAttempts
+        });
+      }
+      authFailedAttempts.delete(clientKey);
+      const safeUser = {
+        engineerName: record.engineerName,
+        email: record.email,
+        privilege: record.privilege
+      };
+      if (isFirstTimeDefault) {
+        const changeToken = signAuthToken(
+          {
+            purpose: "change_pin",
+            engineerName: record.engineerName,
+            rowNumber: record.rowNumber
+          },
+          AUTH_PIN_CHANGE_TTL_MS
+        );
+        return res.status(200).json({
+          ok: true,
+          requiresPinChange: true,
+          changeToken,
+          user: { ...safeUser, needsPinChange: true }
+        });
+      }
+      const token = signAuthToken(
+        {
+          purpose: "session",
+          engineerName: record.engineerName,
+          email: record.email,
+          privilege: record.privilege
+        },
+        AUTH_SESSION_TTL_MS
+      );
+      return res.status(200).json({
+        ok: true,
+        requiresPinChange: false,
+        token,
+        user: safeUser
+      });
+    } catch (error) {
+      console.error("Login error:", error?.message || error);
+      return res.status(500).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E40\u0E02\u0E49\u0E32\u0E2A\u0E39\u0E48\u0E23\u0E30\u0E1A\u0E1A\u0E44\u0E14\u0E49\u0E43\u0E19\u0E02\u0E13\u0E30\u0E19\u0E35\u0E49 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07" });
+    }
+  });
+  app.post("/api/auth/change-pin", async (req, res) => {
+    try {
+      const changeToken = extractBearerToken(req);
+      const claims = verifyAuthToken(changeToken, "change_pin");
+      if (!claims || typeof claims.engineerName !== "string") {
+        return res.status(401).json({
+          ok: false,
+          error: "\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E23\u0E2B\u0E31\u0E2A PIN \u0E2B\u0E21\u0E14\u0E2D\u0E32\u0E22\u0E38 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E40\u0E02\u0E49\u0E32\u0E2A\u0E39\u0E48\u0E23\u0E30\u0E1A\u0E1A\u0E14\u0E49\u0E27\u0E22\u0E23\u0E2B\u0E31\u0E2A\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19\u0E43\u0E2B\u0E21\u0E48\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07"
+        });
+      }
+      const newPin = typeof req.body?.newPin === "string" ? req.body.newPin.trim() : "";
+      const confirmPin = typeof req.body?.confirmPin === "string" ? req.body.confirmPin.trim() : "";
+      if (!/^\d{6}$/.test(newPin)) {
+        return res.status(400).json({ ok: false, error: "\u0E23\u0E2B\u0E31\u0E2A PIN \u0E43\u0E2B\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19\u0E15\u0E31\u0E27\u0E40\u0E25\u0E02 6 \u0E2B\u0E25\u0E31\u0E01\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19" });
+      }
+      if (newPin !== confirmPin) {
+        return res.status(400).json({ ok: false, error: "\u0E23\u0E2B\u0E31\u0E2A PIN \u0E43\u0E2B\u0E21\u0E48\u0E41\u0E25\u0E30\u0E01\u0E32\u0E23\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E23\u0E2B\u0E31\u0E2A\u0E44\u0E21\u0E48\u0E15\u0E23\u0E07\u0E01\u0E31\u0E19" });
+      }
+      if (newPin === DEFAULT_ENGINEER_PIN) {
+        return res.status(400).json({
+          ok: false,
+          error: "\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E43\u0E0A\u0E49\u0E23\u0E2B\u0E31\u0E2A\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19 123456 \u0E44\u0E14\u0E49 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E15\u0E31\u0E49\u0E07\u0E23\u0E2B\u0E31\u0E2A PIN \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E43\u0E2B\u0E21\u0E48 6 \u0E2B\u0E25\u0E31\u0E01"
+        });
+      }
+      const { spreadsheetId, engineers } = await fetchEngineersFromSheet();
+      const record = engineers.find((e) => e.engineerName === claims.engineerName);
+      if (!record) {
+        return res.status(404).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E23\u0E32\u0E22\u0E0A\u0E37\u0E48\u0E2D\u0E1C\u0E39\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E19\u0E35\u0E49\u0E43\u0E19\u0E41\u0E1C\u0E48\u0E19\u0E07\u0E32\u0E19 Engineers" });
+      }
+      if (record.passwordPin) {
+        return res.status(409).json({
+          ok: false,
+          error: "\u0E1C\u0E39\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E19\u0E35\u0E49\u0E44\u0E14\u0E49\u0E15\u0E31\u0E49\u0E07\u0E23\u0E2B\u0E31\u0E2A PIN \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E41\u0E25\u0E49\u0E27 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E40\u0E02\u0E49\u0E32\u0E2A\u0E39\u0E48\u0E23\u0E30\u0E1A\u0E1A\u0E14\u0E49\u0E27\u0E22\u0E23\u0E2B\u0E31\u0E2A PIN \u0E43\u0E2B\u0E21\u0E48"
+        });
+      }
+      const hashedPin = hashPinScrypt(newPin);
+      await writeEngineerPinToSheet(spreadsheetId, record.rowNumber, record.pinColIndex, hashedPin);
+      const safeUser = {
+        engineerName: record.engineerName,
+        email: record.email,
+        privilege: record.privilege
+      };
+      const sessionToken = signAuthToken(
+        {
+          purpose: "session",
+          engineerName: record.engineerName,
+          email: record.email,
+          privilege: record.privilege
+        },
+        AUTH_SESSION_TTL_MS
+      );
+      return res.status(200).json({
+        ok: true,
+        token: sessionToken,
+        user: safeUser
+      });
+    } catch (error) {
+      console.error("Change PIN error:", error?.message || error);
+      return res.status(500).json({
+        ok: false,
+        error: "\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E23\u0E2B\u0E31\u0E2A PIN \u0E43\u0E2B\u0E21\u0E48\u0E25\u0E07 Google Sheets \u0E44\u0E14\u0E49 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07"
+      });
+    }
+  });
+  app.get("/api/auth/me", async (req, res) => {
+    try {
+      const token = extractBearerToken(req);
+      const claims = verifyAuthToken(token, "session");
+      if (!claims || typeof claims.engineerName !== "string") {
+        return res.status(401).json({ ok: false, error: "Unauthorized" });
+      }
+      const { engineers } = await fetchEngineersFromSheet();
+      const record = engineers.find((e) => e.engineerName === claims.engineerName);
+      if (!record) {
+        return res.status(401).json({ ok: false, error: "User no longer exists" });
+      }
+      return res.status(200).json({
+        ok: true,
+        user: {
+          engineerName: record.engineerName,
+          email: record.email,
+          privilege: record.privilege
+        }
+      });
+    } catch (error) {
+      console.error("Auth me error:", error?.message || error);
+      return res.status(500).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E1C\u0E39\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49" });
+    }
+  });
+  app.post("/api/auth/logout", (_req, res) => {
+    return res.status(200).json({ ok: true });
   });
   return app;
 }
