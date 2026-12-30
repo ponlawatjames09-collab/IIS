@@ -513,39 +513,65 @@ export const normalize24hTime = (val: any): string => {
   return str;
 };
 
+export const normalizeJobStatus = (raw: any): ServiceJob['jobStatus'] => {
+  const s = String(raw ?? '').trim();
+  if (!s) return '-- Select --';
+  const low = s.toLowerCase();
+  if (low === 'done' || low === 'donne' || low === 'finished') return 'Done';
+  if (low === 'inprogress' || low === 'in progress' || low === 'in-progress') return 'Inprogress';
+  if (low === 'pending' || low === 'wait' || low === 'waiting') return 'Pending';
+  if (low === 'cancelled' || low === 'canceled' || low === 'cancel') return 'Cancelled';
+  if (low === 'sale support' || low === 'salesupport') return 'Sale Support';
+  return s as ServiceJob['jobStatus'];
+};
+
+export const normalizeWarrantyStatus = (raw: any): ServiceJob['warrantyStatus'] => {
+  const s = String(raw ?? '').trim();
+  if (!s) return '-- Select --';
+  const low = s.toLowerCase();
+  if (low === 'guarantee' || low === 'guatantee' || low === 'warranty') return 'Guarantee';
+  if (low === 'contract') return 'Contract';
+  if (low === 'paid repair' || low === 'paid repairq' || low === 'paidrepair') return 'Paid Repair';
+  if (low === 'sale support' || low === 'salesupport') return 'SaleSupport';
+  return s as ServiceJob['warrantyStatus'];
+};
+
 export const mapRowToJob = (row: any[]): ServiceJob => {
-  const rawJobType = row[4] ? String(row[4]) : '-- Select --';
+  const rawJobType = row[4] ? String(row[4]).trim() : '-- Select --';
   let jobType = rawJobType;
   let pmTimesTotal = '';
 
-  if (rawJobType.startsWith('PM ')) {
+  if (/^pm\s+/i.test(rawJobType)) {
     jobType = 'PM';
-    pmTimesTotal = rawJobType.substring(3).trim();
+    pmTimesTotal = rawJobType.slice(2).trim();
+  } else if (/^(pm|cm|ib|fco|ortho)$/i.test(rawJobType)) {
+    const upper = rawJobType.toUpperCase();
+    jobType = upper === 'ORTHO' ? 'Ortho' : upper;
   }
 
   return {
-    jobNumber: row[0] ? String(row[0]) : '',
-    callDate: row[1] ? String(row[1]) : '',
-    jobStatus: (row[2] || '-- Select --') as any,
-    pmCycle: row[3] ? String(row[3]) : '',
+    jobNumber: row[0] ? String(row[0]).trim() : '',
+    callDate: row[1] ? String(row[1]).trim() : '',
+    jobStatus: normalizeJobStatus(row[2]),
+    pmCycle: row[3] ? String(row[3]).trim() : '',
     jobType: jobType as any,
     pmTimesTotal: pmTimesTotal,
-    hospitalName: row[5] ? String(row[5]) : '',
-    department: row[6] ? String(row[6]) : '',
-    equipmentName: row[7] ? String(row[7]) : '',
-    serialNumber: row[8] ? String(row[8]) : '',
-    equipmentType: row[9] ? String(row[9]) : '',
+    hospitalName: row[5] ? String(row[5]).trim() : '',
+    department: row[6] ? String(row[6]).trim() : '',
+    equipmentName: row[7] ? String(row[7]).trim() : '',
+    serialNumber: row[8] ? String(row[8]).trim() : '',
+    equipmentType: row[9] ? String(row[9]).trim() : '',
     problemDescription: row[10] ? String(row[10]) : '',
     safetyQ1: (row[11] || 'N/A') as any,
     safetyQ2: (row[12] || 'N/A') as any,
-    customerName: row[13] ? String(row[13]) : '',
-    customerPhone: row[14] ? String(row[14]) : '',
-    buildingFloor: row[15] ? String(row[15]) : '',
-    engineerName: row[16] ? String(row[16]) : '',
-    serviceDate: row[17] ? String(row[17]) : '',
-    warrantyStatus: (row[18] || 'Guarantee') as any,
+    customerName: row[13] ? String(row[13]).trim() : '',
+    customerPhone: row[14] ? String(row[14]).trim() : '',
+    buildingFloor: row[15] ? String(row[15]).trim() : '',
+    engineerName: row[16] ? String(row[16]).trim() : '',
+    serviceDate: row[17] ? String(row[17]).trim() : '',
+    warrantyStatus: normalizeWarrantyStatus(row[18]),
     remark: row[19] ? String(row[19]) : '',
-    documentStatus: row[20] ? String(row[20]) : '',
+    documentStatus: row[20] ? String(row[20]).trim() : '',
     revenue: row[21] ? Number(row[21]) || 0 : 0,
     cost: row[22] ? Number(row[22]) || 0 : 0,
     product: row[23] ? String(row[23]) : '',

@@ -1347,6 +1347,7 @@ export default function App() {
                 activeMonthYear={activeMonthYear}
                 onMonthChange={setActiveMonthYear}
                 onNavigateToTab={navigateToTab}
+                canOpenBilling={!isExecutive}
               />
             )}
             {activeTab === 'service-report' && (
@@ -1490,7 +1491,11 @@ export default function App() {
             )}
 
             {activeTab === 'billing' && !isExecutive && (
-              <BillingSummary jobs={jobs} />
+              <BillingSummary
+                jobs={jobs}
+                yearlyJobs={yearlyJobs}
+                activeMonthYear={activeMonthYear}
+              />
             )}
             {activeTab === 'quotation-reader' && !isExecutive && (
               <QuotationReader 

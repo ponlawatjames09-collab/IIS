@@ -3,6 +3,7 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line, ComposedChart } from 'recharts';
 import { ServiceJob, SystemSettings, CMStatusRecord, PMScheduleItem, PMFleetSummary, PMFleetLifecycleStatus, PMFleetMachineDetail } from '../types';
 import { fetchCMStatusRecords, fetchPMFleetAndScheduleRecords, fetchCMOnCallRecords, fetchQuotations, QuotationRecord, normalizeQuotationStatus, extractQuotationMonthYear, MONTHS_2026, MONTHS_2027 } from '../sheetsService';
+import OperationalInsightsPanel from './OperationalInsightsPanel';
 import { TrendingUp, Users, DollarSign, CheckCircle2, ShieldCheck, AlertTriangle, Briefcase, Clock, Activity, AlertCircle, Wrench, Package, Building2, CalendarDays, Download, Layers, ArrowRight, FileText, XCircle, Search, ChevronDown, ChevronUp } from 'lucide-react';
 
 interface DashboardProps {
@@ -13,9 +14,10 @@ interface DashboardProps {
   accessToken?: string | null;
   onMonthChange?: (month: string) => void;
   onNavigateToTab?: (tab: 'pm-schedule' | 'pm-service' | string) => void;
+  canOpenBilling?: boolean;
 }
 
-export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, settings, activeMonthYear, accessToken, onMonthChange, onNavigateToTab }: DashboardProps) {
+export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, settings, activeMonthYear, accessToken, onMonthChange, onNavigateToTab, canOpenBilling = true }: DashboardProps) {
   const [cmRecords, setCmRecords] = useState<CMStatusRecord[]>([]);
   const [cmOnCallRecords, setCmOnCallRecords] = useState<CMStatusRecord[]>([]);
   const [pmRecords, setPmRecords] = useState<PMScheduleItem[]>([]);
@@ -994,6 +996,24 @@ export default function Dashboard({ jobs: rawJobs, yearlyJobs: rawYearlyJobs, se
           </div>
         </div>
       </section>
+
+      {/* OPERATIONAL INSIGHTS: REVENUE LEAKAGE, REPEAT CM, BACKLOG AGING & DATA QUALITY */}
+      <OperationalInsightsPanel
+        jobs={
+          rawYearlyJobs && rawYearlyJobs.length > 0
+            ? (() => {
+                const scoped = rawYearlyJobs.filter(j => {
+                  const d = String(j.callDate || j.serviceDate || '');
+                  return d.includes(selectedPeriodYear) || d.includes(`/${selectedPeriodYear.slice(2)}`);
+                });
+                return scoped.length > 0 ? scoped : rawYearlyJobs;
+              })()
+            : jobs
+        }
+        periodLabel={`Year ${selectedPeriodYear}`}
+        onNavigateToTab={onNavigateToTab}
+        canOpenBilling={canOpenBilling}
+      />
 
       {/* PM ALL EQUIPMENT FLEET OVERVIEW */}
       <section className="bg-white rounded-lg border border-slate-200 p-5 shadow-sm space-y-6" id="dashboard-pm-fleet-overview">

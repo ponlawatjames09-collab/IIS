@@ -157,6 +157,13 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
           next.processDescription = 'Check System.';
         }
       }
+      if (field === 'statusWork' && (!prev.jobStatus || prev.jobStatus === '-- Select --')) {
+        if (val === 'ดำเนินการแล้วเสร็จ / Finished') {
+          next.jobStatus = 'Done';
+        } else if (val === 'รอเสนอราคา / Quotation' || val === 'รออะไหล่ / Waiting For Spae Part') {
+          next.jobStatus = 'Pending';
+        }
+      }
       return next;
     });
   };
@@ -190,16 +197,28 @@ export default function JobForm({ settings, onSaveJob, onCalculateJobNumber, edi
       setErrorMsg("Job Number is required for editing an existing record.");
       return;
     }
-    if (!formData.hospitalName) {
-      setErrorMsg("Please select or enter a Hospital Name.");
+    if (!formData.jobType || formData.jobType === '-- Select --') {
+      setErrorMsg("กรุณาเลือกประเภทงาน (Job Type: PM / CM / IB / FCO / Ortho)");
       return;
     }
-    if (!formData.equipmentName) {
-      setErrorMsg("Please select or enter an Equipment Name.");
+    if (!formData.jobStatus || formData.jobStatus === '-- Select --') {
+      setErrorMsg("กรุณาเลือกสถานะงาน (Job Status)");
       return;
     }
-    if (!formData.engineerName) {
-      setErrorMsg("Please select an Engineer.");
+    if (!formData.hospitalName || formData.hospitalName === '-- Select --') {
+      setErrorMsg("กรุณาเลือกหรือระบุชื่อโรงพยาบาล (Hospital Name)");
+      return;
+    }
+    if (!formData.equipmentName || formData.equipmentName === '-- Select --') {
+      setErrorMsg("กรุณาเลือกหรือระบุรุ่นเครื่อง (Equipment Name)");
+      return;
+    }
+    if (!formData.engineerName || formData.engineerName === '-- Select --') {
+      setErrorMsg("กรุณาเลือกช่างหลัก (Engineer 1)");
+      return;
+    }
+    if (!formData.warrantyStatus || formData.warrantyStatus === '-- Select --') {
+      setErrorMsg("กรุณาเลือกสถานะประกัน (Warranty Status)");
       return;
     }
 

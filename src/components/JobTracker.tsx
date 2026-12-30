@@ -262,6 +262,7 @@ export default function JobTracker({
       'Document Status': job.documentStatus || '',
       'Billing Status': job.billingStatus && job.billingStatus !== '-- Select --' ? job.billingStatus : '',
       'Invoice': job.invoiceNumber || '',
+      'Status Work': job.statusWork || '',
       'Revenue (THB)': job.revenue || 0,
       'Cost (THB)': job.cost || 0,
       'Net Profit (THB)': (job.revenue || 0) - (job.cost || 0)
@@ -295,6 +296,7 @@ export default function JobTracker({
       { wch: 15 }, // Document Status
       { wch: 20 }, // Billing Status
       { wch: 18 }, // Invoice
+      { wch: 28 }, // Status Work
       { wch: 15 }, // Revenue
       { wch: 15 }, // Cost
       { wch: 15 }  // Net Profit
@@ -706,6 +708,26 @@ export default function JobTracker({
                                 <option value="Cancelled">Cancelled ✕</option>
                               </select>
                             </div>
+                            {job.statusWork && (
+                              <div className="mt-1 flex justify-center">
+                                <span
+                                  title={job.statusWork}
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold tracking-tight border whitespace-nowrap ${
+                                    job.statusWork.includes('Finished') || job.statusWork.includes('แล้วเสร็จ')
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : job.statusWork.includes('Quotation') || job.statusWork.includes('เสนอราคา')
+                                      ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                      : 'bg-amber-50 text-amber-700 border-amber-200'
+                                  }`}
+                                >
+                                  {job.statusWork.includes('Finished') || job.statusWork.includes('แล้วเสร็จ')
+                                    ? 'Finished'
+                                    : job.statusWork.includes('Quotation') || job.statusWork.includes('เสนอราคา')
+                                    ? 'Quotation'
+                                    : 'Wait Part'}
+                                </span>
+                              </div>
+                            )}
                           </td>
 
                           {/* Billing Status & Invoice (PM Contract and CM Paid Repair) */}
